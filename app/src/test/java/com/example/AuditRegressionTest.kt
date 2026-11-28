@@ -1686,39 +1686,22 @@ class AuditRegressionTest {
     }
 
     @Test
-    fun `extractCurrencies sums all captured numeric groups for multi-group remote fare regex and falls back cleanly`() {
-        try {
-            com.example.data.repository.AppConfigRepository.applyAppConfigFromMap(
-                data = mapOf(
-                    "rapidoFareRegex" to """(?:₹|INR|Rs\.?)\s*(\d+(?:\.\d{1,2})?)(?:\s*\+\s*(?:₹|INR|Rs\.?)?\s*(\d+(?:\.\d{1,2})?))?"""
-                ),
-                persistToCache = false
-            )
+    fun `extractCurrencies sums all captured numeric groups for multi-group base plus tip fares with built-in logic`() {
+        val (totalWithTip, breakdownWithTip) = TextAnalysisEngine.extractCurrencies("₹55 + ₹10")
+        assertEquals(65.0, totalWithTip ?: 0.0, 0.01)
+        assertEquals(listOf(55.0, 10.0), breakdownWithTip)
 
-            val (totalWithTip, breakdownWithTip) = TextAnalysisEngine.extractCurrencies("₹55 + ₹10")
-            assertEquals(65.0, totalWithTip ?: 0.0, 0.01)
-            assertEquals(listOf(55.0, 10.0), breakdownWithTip)
+        val (totalWithNoise, breakdownWithNoise) = TextAnalysisEngine.extractCurrencies("₹72 + ₹15 Customer added ₹15.0 extra")
+        assertEquals(87.0, totalWithNoise ?: 0.0, 0.01)
+        assertEquals(listOf(72.0, 15.0), breakdownWithNoise)
 
-            val (totalWithNoise, breakdownWithNoise) = TextAnalysisEngine.extractCurrencies("₹72 + ₹15 Customer added ₹15.0 extra")
-            assertEquals(87.0, totalWithNoise ?: 0.0, 0.01)
-            assertEquals(listOf(72.0, 15.0), breakdownWithNoise)
+        val (singleTotal, singleBreakdown) = TextAnalysisEngine.extractCurrencies("Trip Fare ₹80")
+        assertEquals(80.0, singleTotal ?: 0.0, 0.01)
+        assertEquals(listOf(80.0), singleBreakdown)
 
-            val (singleTotal, singleBreakdown) = TextAnalysisEngine.extractCurrencies("Trip Fare ₹80")
-            assertEquals(80.0, singleTotal ?: 0.0, 0.01)
-            assertEquals(listOf(80.0), singleBreakdown)
-
-            // Fallback guard: if remoteMatches captures only non-fare numbers (< MIN_RAPIDO_FARE),
-            // extractCurrencies must fall back to built-in currencyRegex instead of returning null.
-            com.example.data.repository.AppConfigRepository.applyAppConfigFromMap(
-                data = mapOf("rapidoFareRegex" to """Drop\s+(\d+)\s*km"""),
-                persistToCache = false
-            )
-            val (fallbackTotal, fallbackBreakdown) = TextAnalysisEngine.extractCurrencies("Drop 5 km Fare ₹85")
-            assertEquals(85.0, fallbackTotal ?: 0.0, 0.01)
-            assertEquals(listOf(85.0), fallbackBreakdown)
-        } finally {
-            com.example.data.repository.AppConfigRepository.applyAppConfigFromMap(null, persistToCache = false)
-        }
+        val (fallbackTotal, fallbackBreakdown) = TextAnalysisEngine.extractCurrencies("Drop 5 km Fare ₹85")
+        assertEquals(85.0, fallbackTotal ?: 0.0, 0.01)
+        assertEquals(listOf(85.0), fallbackBreakdown)
     }
 
     @Test

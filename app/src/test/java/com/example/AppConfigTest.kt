@@ -400,149 +400,134 @@ class AppConfigTest {
     }
 
     @Test
-    fun testAppConfigRemoteFieldSettingsDefaultsOverridesAndClamping() {
+    fun testAppConfigCoreSettingsDefaultsOverridesAndClamping() {
         // Default values
         val defaults = AppConfigRepository.applyAppConfigFromMap(null)
         assertEquals(24, defaults.paidPassOfflineGraceHours)
         assertEquals(24, AppConfigRepository.effectivePaidPassOfflineGraceHours())
-        assertEquals("com.rapido.rider", defaults.rapidoTargetPackage)
+        assertEquals(1, defaults.minSupportedVersionCode)
+        assertEquals(1, defaults.latestVersionCode)
+        assertEquals("", defaults.dynamicAppDownloadUrl)
         assertEquals("com.rapido.rider", AppConfigRepository.effectiveRapidoTargetPackage())
-        assertEquals(AppConfigRepository.DEFAULT_RAPIDO_ACCEPT_KEYWORDS, defaults.rapidoAcceptButtonKeywords)
-        assertFalse(defaults.rapidoAutoExpandMoreOrders)
-        assertFalse(AppConfigRepository.isRapidoAutoExpandMoreOrdersEnabled())
+        assertEquals(AppConfigRepository.DEFAULT_RAPIDO_ACCEPT_KEYWORDS, AppConfigRepository.effectiveRapidoAcceptKeywords())
+        assertEquals(AppConfigRepository.DEFAULT_RAPIDO_ACCEPT_VIEW_IDS, AppConfigRepository.effectiveRapidoAcceptViewIds())
+        assertEquals(AppConfigRepository.DEFAULT_RAPIDO_REJECT_KEYWORDS, AppConfigRepository.effectiveRapidoRejectKeywords())
+        assertEquals(AppConfigRepository.DEFAULT_RAPIDO_SEE_MORE_ORDERS_KEYWORDS, AppConfigRepository.effectiveRapidoSeeMoreOrdersKeywords())
+        assertEquals(0.22f, AppConfigRepository.effectiveRapidoLeftSidebarWidthRatio(), 0.001f)
+        assertTrue(AppConfigRepository.isRapidoAutoExpandMoreOrdersEnabled())
+        assertNull(AppConfigRepository.effectiveRapidoFareRegex())
+        assertNull(AppConfigRepository.effectiveRapidoDistanceRegex())
 
-        // Valid remote overrides (List accept keywords + custom package + 48h grace + auto-expand true)
+        // Valid remote overrides for core settings (versioning, URL, grace hours)
         val overridden = AppConfigRepository.applyAppConfigFromMap(
             mapOf(
                 "minSupportedVersionCode" to 3L,
                 "latestVersionCode" to 5L,
                 "dynamicAppDownloadUrl" to "https://example.com/app.apk",
                 "paidPassOfflineGraceHours" to 48L,
+                // Ignored remote Rapido parser fields
                 "rapidoTargetPackage" to "com.rapido.captain.beta",
-                "rapidoAcceptButtonKeywords" to listOf("Accept Now", "Grab Ride", "Accept Now"),
-                "rapidoAutoExpandMoreOrders" to true
+                "rapidoAcceptButtonKeywords" to listOf("Accept Now", "Grab Ride"),
+                "rapidoFareRegex" to """(?:₹|INR)\s*(\d+)"""
             )
         )
+        assertEquals(3, overridden.minSupportedVersionCode)
+        assertEquals(5, overridden.latestVersionCode)
+        assertEquals("https://example.com/app.apk", overridden.dynamicAppDownloadUrl)
         assertEquals(48, overridden.paidPassOfflineGraceHours)
         assertEquals(48, AppConfigRepository.effectivePaidPassOfflineGraceHours())
-        assertEquals("com.rapido.captain.beta", overridden.rapidoTargetPackage)
-        assertEquals("com.rapido.captain.beta", AppConfigRepository.effectiveRapidoTargetPackage())
-        assertEquals(listOf("Accept Now", "Grab Ride"), overridden.rapidoAcceptButtonKeywords)
-        assertTrue(overridden.rapidoAutoExpandMoreOrders)
-        assertTrue(AppConfigRepository.isRapidoAutoExpandMoreOrdersEnabled())
 
-        // Lower clamp (0 / 1 -> 2) & comma-separated String keywords & invalid package fallback
+        // Built-in Rapido defaults remain unchanged despite remote map payload
+        assertEquals("com.rapido.rider", AppConfigRepository.effectiveRapidoTargetPackage())
+        assertEquals(AppConfigRepository.DEFAULT_RAPIDO_ACCEPT_KEYWORDS, AppConfigRepository.effectiveRapidoAcceptKeywords())
+        assertNull(AppConfigRepository.effectiveRapidoFareRegex())
+
+        // Lower clamp (0 / 1 -> 2)
         val clampedLow = AppConfigRepository.applyAppConfigFromMap(
-            mapOf(
-                "paidPassOfflineGraceHours" to 1L,
-                "rapidoTargetPackage" to "invalid_no_dot_pkg",
-                "rapidoAcceptButtonKeywords" to "Tap Accept, Take Order, स्वीकार",
-                "rapidoAutoExpandMoreOrders" to "false"
-            )
+            mapOf("paidPassOfflineGraceHours" to 1L)
         )
         assertEquals(2, clampedLow.paidPassOfflineGraceHours)
-        assertEquals("com.rapido.rider", clampedLow.rapidoTargetPackage)
-        assertEquals(listOf("Tap Accept", "Take Order", "स्वीकार"), clampedLow.rapidoAcceptButtonKeywords)
-        assertFalse(clampedLow.rapidoAutoExpandMoreOrders)
+        assertEquals(2, AppConfigRepository.effectivePaidPassOfflineGraceHours())
 
-        // Upper clamp (120 -> 72) & empty keywords fallback to defaults
+        // Upper clamp (120 -> 72)
         val clampedHigh = AppConfigRepository.applyAppConfigFromMap(
-            mapOf(
-                "paidPassOfflineGraceHours" to 120L,
-                "rapidoAcceptButtonKeywords" to emptyList<String>()
-            )
+            mapOf("paidPassOfflineGraceHours" to 120L)
         )
         assertEquals(72, clampedHigh.paidPassOfflineGraceHours)
-        assertEquals(AppConfigRepository.DEFAULT_RAPIDO_ACCEPT_KEYWORDS, clampedHigh.rapidoAcceptButtonKeywords)
+        assertEquals(72, AppConfigRepository.effectivePaidPassOfflineGraceHours())
     }
 
     @Test
-    fun testAppConfigRemoteRegexCompilationAndMalformedFallback() {
-        // Valid remote regexes compile cleanly
+    fun testAppConfigRapidoRegexOverridesAreDisabledAndReturnNull() {
+        // Any remote regex provided in map must be ignored and return null
         AppConfigRepository.applyAppConfigFromMap(
             mapOf(
                 "rapidoFareRegex" to """(?:₹|INR)\s*(\d+(?:\.\d{1,2})?)""",
                 "rapidoDistanceRegex" to """(\d+(?:\.\d{1,2})?)\s*(km|m)"""
             )
         )
-        val fareRegex = AppConfigRepository.effectiveRapidoFareRegex()
-        val distRegex = AppConfigRepository.effectiveRapidoDistanceRegex()
-        assertTrue("Valid remote fare regex should compile", fareRegex != null)
-        assertTrue("Valid remote distance regex should compile", distRegex != null)
-        assertEquals("75", fareRegex!!.find("Fare INR 75")?.groupValues?.get(1))
-        assertEquals("2.4", distRegex!!.find("Drop 2.4 km")?.groupValues?.get(1))
+        assertNull("Remote fare regex must be disabled and return null", AppConfigRepository.effectiveRapidoFareRegex())
+        assertNull("Remote distance regex must be disabled and return null", AppConfigRepository.effectiveRapidoDistanceRegex())
 
-        // Malformed regex patterns must NOT crash and must return null for safe built-in fallback
+        // Malformed regex patterns also return null safely
         AppConfigRepository.applyAppConfigFromMap(
             mapOf(
                 "rapidoFareRegex" to "[unclosed_group(",
                 "rapidoDistanceRegex" to "(?invalid_regex"
             )
         )
-        assertNull("Malformed remote fare regex must fall back to null", AppConfigRepository.effectiveRapidoFareRegex())
-        assertNull("Malformed remote distance regex must fall back to null", AppConfigRepository.effectiveRapidoDistanceRegex())
+        assertNull(AppConfigRepository.effectiveRapidoFareRegex())
+        assertNull(AppConfigRepository.effectiveRapidoDistanceRegex())
     }
 
     @Test
-    fun testAppConfigPersistsStep9BFieldsToSharedPreferencesAndHydratesOfflineOnColdStart() {
+    fun testAppConfigPersistsCoreFieldsToSharedPreferencesAndHydratesOfflineOnColdStart() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         AppConfigRepository.clearCachedAppConfig(context)
         AppConfigRepository.init(context)
 
-        // Verify Step 9B defaults on fresh install with no cache
+        // Verify built-in defaults on fresh install with no cache
         assertEquals(listOf("btn_accept", "btn_accept_order", "accept_button"), AppConfigRepository.effectiveRapidoAcceptViewIds())
         assertEquals(listOf("Reject", "Decline", "Skip", "Pass"), AppConfigRepository.effectiveRapidoRejectKeywords())
         assertEquals(listOf("See", "more orders"), AppConfigRepository.effectiveRapidoSeeMoreOrdersKeywords())
         assertEquals(0.22f, AppConfigRepository.effectiveRapidoLeftSidebarWidthRatio(), 0.001f)
+        assertEquals(24, AppConfigRepository.effectivePaidPassOfflineGraceHours())
 
-        // Apply remote Step 9B config (including a malformed regex to ensure safe fallback)
+        // Apply remote core config (plus ignored rapido fields)
         AppConfigRepository.applyAppConfigFromMap(
             mapOf(
+                "minSupportedVersionCode" to 4L,
+                "latestVersionCode" to 8L,
+                "dynamicAppDownloadUrl" to "https://order-master.app/releases/update.apk",
                 "paidPassOfflineGraceHours" to 36L,
                 "rapidoTargetPackage" to "com.rapido.rider.partner",
-                "rapidoAcceptViewIds" to "btn_accept_custom,com.rapido.rider:id/accept_cta",
-                "rapidoRejectKeywords" to "Reject,Dismiss,Skip Ride",
-                "rapidoSeeMoreOrdersKeywords" to "View,extra orders",
-                "rapidoLeftSidebarWidthRatio" to 0.31,
-                "rapidoFareRegex" to "[malformed_unclosed(",
-                "rapidoDistanceRegex" to """(\d+(?:\.\d+)?)\s*(km|m)""",
-                "rapidoAutoExpandMoreOrders" to true
+                "rapidoLeftSidebarWidthRatio" to 0.31
             )
         )
 
-        assertEquals(listOf("btn_accept_custom", "com.rapido.rider:id/accept_cta"), AppConfigRepository.effectiveRapidoAcceptViewIds())
-        assertEquals(listOf("Reject", "Dismiss", "Skip Ride"), AppConfigRepository.effectiveRapidoRejectKeywords())
-        assertEquals(listOf("View", "extra orders"), AppConfigRepository.effectiveRapidoSeeMoreOrdersKeywords())
-        assertEquals(0.31f, AppConfigRepository.effectiveRapidoLeftSidebarWidthRatio(), 0.001f)
-        assertNull("Malformed fare regex must fall back safely", AppConfigRepository.effectiveRapidoFareRegex())
-        assertTrue("Valid distance regex must compile", AppConfigRepository.effectiveRapidoDistanceRegex() != null)
+        assertEquals(36, AppConfigRepository.effectivePaidPassOfflineGraceHours())
+        assertEquals("com.rapido.rider", AppConfigRepository.effectiveRapidoTargetPackage())
+        assertEquals(0.22f, AppConfigRepository.effectiveRapidoLeftSidebarWidthRatio(), 0.001f)
 
         // Simulate app process death / cold start by wiping in-memory state WITHOUT clearing SharedPreferences
         AppConfigRepository.applyAppConfigFromMap(null, persistToCache = false)
-        assertEquals(0.22f, AppConfigRepository.effectiveRapidoLeftSidebarWidthRatio(), 0.001f)
-        assertEquals(listOf("btn_accept", "btn_accept_order", "accept_button"), AppConfigRepository.effectiveRapidoAcceptViewIds())
 
         // Cold-boot init() hydrates directly from SharedPreferences ("app_config_cache") with zero network
         AppConfigRepository.init(context)
         assertEquals(36, AppConfigRepository.effectivePaidPassOfflineGraceHours())
-        assertEquals("com.rapido.rider.partner", AppConfigRepository.effectiveRapidoTargetPackage())
-        assertEquals(listOf("btn_accept_custom", "com.rapido.rider:id/accept_cta"), AppConfigRepository.effectiveRapidoAcceptViewIds())
-        assertEquals(listOf("Reject", "Dismiss", "Skip Ride"), AppConfigRepository.effectiveRapidoRejectKeywords())
-        assertEquals(listOf("View", "extra orders"), AppConfigRepository.effectiveRapidoSeeMoreOrdersKeywords())
-        assertEquals(0.31f, AppConfigRepository.effectiveRapidoLeftSidebarWidthRatio(), 0.001f)
-        assertTrue(AppConfigRepository.isRapidoAutoExpandMoreOrdersEnabled())
-        assertNull("Malformed cached fare regex must still fall back safely after hydration", AppConfigRepository.effectiveRapidoFareRegex())
-        assertTrue(AppConfigRepository.effectiveRapidoDistanceRegex() != null)
+        assertEquals(4, AppConfigRepository.currentAppConfig.value.minSupportedVersionCode)
+        assertEquals(8, AppConfigRepository.currentAppConfig.value.latestVersionCode)
+        assertEquals("https://order-master.app/releases/update.apk", AppConfigRepository.currentAppConfig.value.dynamicAppDownloadUrl)
 
-        // Verify clamping bounds (0.05..0.45) and NaN/garbage fallback
-        AppConfigRepository.applyAppConfigFromMap(mapOf("rapidoLeftSidebarWidthRatio" to 0.01))
-        assertEquals(0.05f, AppConfigRepository.effectiveRapidoLeftSidebarWidthRatio(), 0.001f)
-
-        AppConfigRepository.applyAppConfigFromMap(mapOf("rapidoLeftSidebarWidthRatio" to 0.90))
-        assertEquals(0.45f, AppConfigRepository.effectiveRapidoLeftSidebarWidthRatio(), 0.001f)
-
-        AppConfigRepository.applyAppConfigFromMap(mapOf("rapidoLeftSidebarWidthRatio" to "not_a_float"))
+        // Built-in parser defaults remain stable and unaffected by cache
+        assertEquals("com.rapido.rider", AppConfigRepository.effectiveRapidoTargetPackage())
+        assertEquals(listOf("btn_accept", "btn_accept_order", "accept_button"), AppConfigRepository.effectiveRapidoAcceptViewIds())
+        assertEquals(listOf("Reject", "Decline", "Skip", "Pass"), AppConfigRepository.effectiveRapidoRejectKeywords())
+        assertEquals(listOf("See", "more orders"), AppConfigRepository.effectiveRapidoSeeMoreOrdersKeywords())
         assertEquals(0.22f, AppConfigRepository.effectiveRapidoLeftSidebarWidthRatio(), 0.001f)
+        assertTrue(AppConfigRepository.isRapidoAutoExpandMoreOrdersEnabled())
+        assertNull(AppConfigRepository.effectiveRapidoFareRegex())
+        assertNull(AppConfigRepository.effectiveRapidoDistanceRegex())
     }
 }
 

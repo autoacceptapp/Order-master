@@ -481,24 +481,9 @@ object TextAnalysisEngine {
 
         // 2. Distances: First match = Pickup distance, Second match = Drop distance
         val allDistanceValues = mutableListOf<Double>()
-        val remoteDistRegex = AppConfigRepository.effectiveRapidoDistanceRegex()
         for (node in nodes) {
-            var matchedRemote = false
-            if (remoteDistRegex != null) {
-                remoteDistRegex.findAll(node).forEach { match ->
-                    val numVal = extractFirstNumericGroup(match)
-                    if (numVal != null) {
-                        val unit = match.value.lowercase(Locale.ROOT)
-                        val km = if (unit.contains("km")) numVal else if (unit.contains("m")) numVal / 1000.0 else numVal
-                        allDistanceValues.add(km)
-                        matchedRemote = true
-                    }
-                }
-            }
-            if (!matchedRemote) {
-                distanceRegex.findAll(node).forEach { match ->
-                    match.groups[1]?.value?.toDoubleOrNull()?.let { allDistanceValues.add(it) }
-                }
+            distanceRegex.findAll(node).forEach { match ->
+                match.groups[1]?.value?.toDoubleOrNull()?.let { allDistanceValues.add(it) }
             }
         }
 
@@ -746,20 +731,9 @@ object TextAnalysisEngine {
             }
         }
 
-        // 1. Direct currency matches (honor optional remote rapidoFareRegex first, fallback to built-in)
-        val remoteFareRegex = AppConfigRepository.effectiveRapidoFareRegex()
-        val remoteMatches = if (remoteFareRegex != null) {
-            remoteFareRegex.findAll(cleanText).toList()
-        } else {
-            emptyList()
-        }
-        if (remoteMatches.isNotEmpty()) {
-            processMatches(remoteMatches, sumMatchGroups = true)
-        }
-        if (breakdown.isEmpty()) {
-            matchedCurrencyRanges.clear()
-            processMatches(currencyRegex.findAll(cleanText).toList(), sumMatchGroups = false)
-        }
+        // 1. Direct currency matches using built-in currencyRegex
+        matchedCurrencyRanges.clear()
+        processMatches(currencyRegex.findAll(cleanText).toList(), sumMatchGroups = false)
 
         // 2. Plus component bonuses/tips (e.g. "+ ₹10", "+ ₹13", "+ 20" - valid tip/bonus range ₹1 to ₹500)
         if (breakdown.isNotEmpty()) {
@@ -822,30 +796,15 @@ object TextAnalysisEngine {
             }
         }
 
-        // 3. Fallback: Parse sequential distances (optional remote rapidoDistanceRegex first, else built-in)
+        // 3. Fallback: Parse sequential distances using built-in generalDistanceRegex
         if (pickup == null || drop == null) {
-            val remoteDistRegex = AppConfigRepository.effectiveRapidoDistanceRegex()
-            val remoteDistances = if (remoteDistRegex != null) {
-                remoteDistRegex.findAll(text).mapNotNull { match ->
-                    val num = extractFirstNumericGroup(match) ?: return@mapNotNull null
-                    val raw = match.value.lowercase(Locale.ROOT)
-                    if (raw.contains("km")) num else if (raw.contains("m")) num / 1000.0 else num
-                }.toList()
-            } else {
-                emptyList()
-            }
-
-            val allDistances = if (remoteDistances.isNotEmpty()) {
-                remoteDistances
-            } else {
-                generalDistanceRegex.findAll(text).mapNotNull { match ->
-                    val num = match.groups[1]?.value?.toDoubleOrNull()
-                    val unit = match.groups[2]?.value?.lowercase(Locale.ROOT) ?: "km"
-                    if (num != null) {
-                        if (unit.startsWith("m")) num / 1000.0 else num
-                    } else null
-                }.toList()
-            }
+            val allDistances = generalDistanceRegex.findAll(text).mapNotNull { match ->
+                val num = match.groups[1]?.value?.toDoubleOrNull()
+                val unit = match.groups[2]?.value?.lowercase(Locale.ROOT) ?: "km"
+                if (num != null) {
+                    if (unit.startsWith("m")) num / 1000.0 else num
+                } else null
+            }.toList()
 
             if (allDistances.isNotEmpty()) {
                 if (pickup == null) pickup = allDistances.first()

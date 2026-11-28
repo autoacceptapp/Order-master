@@ -49,7 +49,7 @@ data class AppConfig(
     val rapidoLeftSidebarWidthRatio: Float = AppConfigRepository.DEFAULT_LEFT_SIDEBAR_WIDTH_RATIO,
     val rapidoFareRegex: String = "",
     val rapidoDistanceRegex: String = "",
-    val rapidoAutoExpandMoreOrders: Boolean = false
+    val rapidoAutoExpandMoreOrders: Boolean = true
 )
 
 /**
@@ -190,71 +190,23 @@ object AppConfigRepository {
             .coerceIn(MIN_PAID_PASS_OFFLINE_GRACE_HOURS, MAX_PAID_PASS_OFFLINE_GRACE_HOURS)
     }
 
-    fun effectiveRapidoTargetPackage(): String {
-        val pkg = _currentAppConfig.value.rapidoTargetPackage.trim()
-        return if (pkg.isNotEmpty() && pkg.contains('.')) pkg else DEFAULT_RAPIDO_TARGET_PACKAGE
-    }
+    fun effectiveRapidoTargetPackage(): String = DEFAULT_RAPIDO_TARGET_PACKAGE
 
-    fun effectiveRapidoAcceptKeywords(): List<String> {
-        val configured = _currentAppConfig.value.rapidoAcceptButtonKeywords
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-        return if (configured.isNotEmpty()) configured else DEFAULT_RAPIDO_ACCEPT_KEYWORDS
-    }
+    fun effectiveRapidoAcceptKeywords(): List<String> = DEFAULT_RAPIDO_ACCEPT_KEYWORDS
 
-    fun effectiveRapidoAcceptViewIds(): List<String> {
-        val configured = _currentAppConfig.value.rapidoAcceptViewIds
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-        return if (configured.isNotEmpty()) configured else DEFAULT_RAPIDO_ACCEPT_VIEW_IDS
-    }
+    fun effectiveRapidoAcceptViewIds(): List<String> = DEFAULT_RAPIDO_ACCEPT_VIEW_IDS
 
-    fun effectiveRapidoRejectKeywords(): List<String> {
-        val configured = _currentAppConfig.value.rapidoRejectKeywords
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-        return if (configured.isNotEmpty()) configured else DEFAULT_RAPIDO_REJECT_KEYWORDS
-    }
+    fun effectiveRapidoRejectKeywords(): List<String> = DEFAULT_RAPIDO_REJECT_KEYWORDS
 
-    fun effectiveRapidoSeeMoreOrdersKeywords(): List<String> {
-        val configured = _currentAppConfig.value.rapidoSeeMoreOrdersKeywords
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-        return if (configured.isNotEmpty()) configured else DEFAULT_RAPIDO_SEE_MORE_ORDERS_KEYWORDS
-    }
+    fun effectiveRapidoSeeMoreOrdersKeywords(): List<String> = DEFAULT_RAPIDO_SEE_MORE_ORDERS_KEYWORDS
 
-    fun effectiveRapidoLeftSidebarWidthRatio(): Float {
-        val ratio = _currentAppConfig.value.rapidoLeftSidebarWidthRatio
-        return if (ratio.isFinite()) {
-            ratio.coerceIn(MIN_LEFT_SIDEBAR_WIDTH_RATIO, MAX_LEFT_SIDEBAR_WIDTH_RATIO)
-        } else {
-            DEFAULT_LEFT_SIDEBAR_WIDTH_RATIO
-        }
-    }
+    fun effectiveRapidoLeftSidebarWidthRatio(): Float = DEFAULT_LEFT_SIDEBAR_WIDTH_RATIO
 
-    fun effectiveRapidoFareRegex(): Regex? {
-        val source = _currentAppConfig.value.rapidoFareRegex.trim()
-        if (source.isEmpty()) return null
-        if (source == cachedFareRegexSource) return cachedFareRegex
-        val compiled = compileRemoteRegexOrNull(source, "rapidoFareRegex")
-        cachedFareRegexSource = source
-        cachedFareRegex = compiled
-        return compiled
-    }
+    fun effectiveRapidoFareRegex(): Regex? = null
 
-    fun effectiveRapidoDistanceRegex(): Regex? {
-        val source = _currentAppConfig.value.rapidoDistanceRegex.trim()
-        if (source.isEmpty()) return null
-        if (source == cachedDistanceRegexSource) return cachedDistanceRegex
-        val compiled = compileRemoteRegexOrNull(source, "rapidoDistanceRegex")
-        cachedDistanceRegexSource = source
-        cachedDistanceRegex = compiled
-        return compiled
-    }
+    fun effectiveRapidoDistanceRegex(): Regex? = null
 
-    fun isRapidoAutoExpandMoreOrdersEnabled(): Boolean {
-        return _currentAppConfig.value.rapidoAutoExpandMoreOrders
-    }
+    fun isRapidoAutoExpandMoreOrdersEnabled(): Boolean = true
 
     private fun compileRemoteRegexOrNull(pattern: String, fieldName: String): Regex? {
         if (pattern.isBlank() || pattern.length > 512) return null
@@ -469,55 +421,15 @@ object AppConfigRepository {
                 MAX_PAID_PASS_OFFLINE_GRACE_HOURS
             )
 
-            val rawTargetPkg = (data[KEY_RAPIDO_TARGET_PACKAGE] as? String)?.trim().orEmpty()
-            val targetPackage = if (rawTargetPkg.isNotEmpty() && rawTargetPkg.contains('.')) {
-                rawTargetPkg
-            } else {
-                DEFAULT_RAPIDO_TARGET_PACKAGE
-            }
-
-            val acceptKeywords = parseKeywordList(data[KEY_RAPIDO_ACCEPT_KEYWORDS], DEFAULT_RAPIDO_ACCEPT_KEYWORDS)
-            val acceptViewIds = parseKeywordList(data[KEY_RAPIDO_ACCEPT_VIEW_IDS], DEFAULT_RAPIDO_ACCEPT_VIEW_IDS)
-            val rejectKeywords = parseKeywordList(data[KEY_RAPIDO_REJECT_KEYWORDS], DEFAULT_RAPIDO_REJECT_KEYWORDS)
-            val seeMoreKeywords = parseKeywordList(
-                data[KEY_RAPIDO_SEE_MORE_KEYWORDS],
-                DEFAULT_RAPIDO_SEE_MORE_ORDERS_KEYWORDS
-            )
-            val rawSidebarRatio = parseFloatOrNull(data[KEY_RAPIDO_LEFT_SIDEBAR_RATIO])
-                ?: DEFAULT_LEFT_SIDEBAR_WIDTH_RATIO
-            val clampedSidebarRatio = rawSidebarRatio.coerceIn(
-                MIN_LEFT_SIDEBAR_WIDTH_RATIO,
-                MAX_LEFT_SIDEBAR_WIDTH_RATIO
-            )
-
-            val fareRegex = (data[KEY_RAPIDO_FARE_REGEX] as? String)?.trim().orEmpty()
-            val distanceRegex = (data[KEY_RAPIDO_DISTANCE_REGEX] as? String)?.trim().orEmpty()
-            val autoExpandMoreOrders = parseBooleanOrNull(data[KEY_RAPIDO_AUTO_EXPAND_MORE]) ?: false
-
             AppConfig(
                 minSupportedVersionCode = minCode,
                 latestVersionCode = latestCode,
                 dynamicAppDownloadUrl = downloadUrl,
-                paidPassOfflineGraceHours = clampedGraceHours,
-                rapidoTargetPackage = targetPackage,
-                rapidoAcceptButtonKeywords = acceptKeywords,
-                rapidoAcceptViewIds = acceptViewIds,
-                rapidoRejectKeywords = rejectKeywords,
-                rapidoSeeMoreOrdersKeywords = seeMoreKeywords,
-                rapidoLeftSidebarWidthRatio = clampedSidebarRatio,
-                rapidoFareRegex = fareRegex,
-                rapidoDistanceRegex = distanceRegex,
-                rapidoAutoExpandMoreOrders = autoExpandMoreOrders
+                paidPassOfflineGraceHours = clampedGraceHours
             )
         }.onFailure { err ->
             Log.w(TAG, "Malformed app_config payload ignored; falling back to defaults: ${err.message}")
         }.getOrDefault(AppConfig())
-    }
-
-    private fun encodeStringList(values: List<String>): String {
-        val arr = JSONArray()
-        values.forEach { arr.put(it) }
-        return arr.toString()
     }
 
     /**
@@ -534,15 +446,6 @@ object AppConfigRepository {
                 .putInt(KEY_LATEST_VERSION, config.latestVersionCode)
                 .putString(KEY_DYNAMIC_DOWNLOAD_URL, config.dynamicAppDownloadUrl)
                 .putInt(KEY_PAID_OFFLINE_GRACE_HOURS, config.paidPassOfflineGraceHours)
-                .putString(KEY_RAPIDO_TARGET_PACKAGE, config.rapidoTargetPackage)
-                .putString(KEY_RAPIDO_ACCEPT_KEYWORDS, encodeStringList(config.rapidoAcceptButtonKeywords))
-                .putString(KEY_RAPIDO_ACCEPT_VIEW_IDS, encodeStringList(config.rapidoAcceptViewIds))
-                .putString(KEY_RAPIDO_REJECT_KEYWORDS, encodeStringList(config.rapidoRejectKeywords))
-                .putString(KEY_RAPIDO_SEE_MORE_KEYWORDS, encodeStringList(config.rapidoSeeMoreOrdersKeywords))
-                .putFloat(KEY_RAPIDO_LEFT_SIDEBAR_RATIO, config.rapidoLeftSidebarWidthRatio)
-                .putString(KEY_RAPIDO_FARE_REGEX, config.rapidoFareRegex)
-                .putString(KEY_RAPIDO_DISTANCE_REGEX, config.rapidoDistanceRegex)
-                .putBoolean(KEY_RAPIDO_AUTO_EXPAND_MORE, config.rapidoAutoExpandMoreOrders)
                 .apply()
         }.onFailure { err ->
             Log.w(TAG, "Failed persisting app_config_cache: ${err.message}")
@@ -563,16 +466,7 @@ object AppConfigRepository {
                 KEY_MIN_SUPPORTED_VERSION to prefs.getInt(KEY_MIN_SUPPORTED_VERSION, 1),
                 KEY_LATEST_VERSION to prefs.getInt(KEY_LATEST_VERSION, 1),
                 KEY_DYNAMIC_DOWNLOAD_URL to prefs.getString(KEY_DYNAMIC_DOWNLOAD_URL, ""),
-                KEY_PAID_OFFLINE_GRACE_HOURS to prefs.getInt(KEY_PAID_OFFLINE_GRACE_HOURS, DEFAULT_PAID_PASS_OFFLINE_GRACE_HOURS),
-                KEY_RAPIDO_TARGET_PACKAGE to prefs.getString(KEY_RAPIDO_TARGET_PACKAGE, DEFAULT_RAPIDO_TARGET_PACKAGE),
-                KEY_RAPIDO_ACCEPT_KEYWORDS to prefs.getString(KEY_RAPIDO_ACCEPT_KEYWORDS, null),
-                KEY_RAPIDO_ACCEPT_VIEW_IDS to prefs.getString(KEY_RAPIDO_ACCEPT_VIEW_IDS, null),
-                KEY_RAPIDO_REJECT_KEYWORDS to prefs.getString(KEY_RAPIDO_REJECT_KEYWORDS, null),
-                KEY_RAPIDO_SEE_MORE_KEYWORDS to prefs.getString(KEY_RAPIDO_SEE_MORE_KEYWORDS, null),
-                KEY_RAPIDO_LEFT_SIDEBAR_RATIO to prefs.getFloat(KEY_RAPIDO_LEFT_SIDEBAR_RATIO, DEFAULT_LEFT_SIDEBAR_WIDTH_RATIO),
-                KEY_RAPIDO_FARE_REGEX to prefs.getString(KEY_RAPIDO_FARE_REGEX, ""),
-                KEY_RAPIDO_DISTANCE_REGEX to prefs.getString(KEY_RAPIDO_DISTANCE_REGEX, ""),
-                KEY_RAPIDO_AUTO_EXPAND_MORE to prefs.getBoolean(KEY_RAPIDO_AUTO_EXPAND_MORE, false)
+                KEY_PAID_OFFLINE_GRACE_HOURS to prefs.getInt(KEY_PAID_OFFLINE_GRACE_HOURS, DEFAULT_PAID_PASS_OFFLINE_GRACE_HOURS)
             )
             parseAppConfigMap(rawMap)
         }.onFailure { err ->
@@ -607,13 +501,6 @@ object AppConfigRepository {
         cachedDistanceRegexSource = ""
         cachedDistanceRegex = null
         _currentAppConfig.value = config
-        // Eagerly validate remote regex patterns so malformed rules log once and fall back cleanly
-        if (config.rapidoFareRegex.isNotEmpty()) {
-            effectiveRapidoFareRegex()
-        }
-        if (config.rapidoDistanceRegex.isNotEmpty()) {
-            effectiveRapidoDistanceRegex()
-        }
     }
 
     /**

@@ -728,53 +728,37 @@ class RideOfferParserTest {
     }
 
     @Test
-    fun `test remote rapido regex and accept keywords work and malformed regex falls back safely`() {
-        AppConfigRepository.applyAppConfigFromMap(
-            mapOf(
-                "rapidoAcceptButtonKeywords" to listOf("Tap To Grab", "Quick Accept"),
-                "rapidoFareRegex" to """PAYOUT\s*:\s*(\d+(?:\.\d{1,2})?)""",
-                "rapidoDistanceRegex" to """DIST\s*:\s*(\d+(?:\.\d{1,2})?)\s*(km|m)"""
-            )
-        )
+    fun `test built-in fare and distance value extraction and accept action verification`() {
+        val (fare1, _) = RideOfferParser.extractFareValue("₹55 + ₹10")
+        assertEquals(65.0, fare1 ?: 0.0, 0.01)
 
-        val (customFare, _) = RideOfferParser.extractFareValue("PAYOUT: 92")
-        assertEquals(92.0, customFare ?: 0.0, 0.01)
-        val customDist = RideOfferParser.extractDistanceValue("DIST: 3.4 km")
+        val (fare2, _) = RideOfferParser.extractFareValue("Rs. 120 + Rs 30")
+        assertEquals(150.0, fare2 ?: 0.0, 0.01)
+
+        val customDist = RideOfferParser.extractDistanceValue("3.4 km")
         assertEquals(3.4, customDist ?: 0.0, 0.01)
-        assertTrue(TextAnalysisEngine.hasAcceptAction("Tap To Grab"))
+        val distMeter = RideOfferParser.extractDistanceValue("800 m")
+        assertEquals(0.8, distMeter ?: 0.0, 0.01)
 
-        // Malformed remote regex must fall back seamlessly to built-in ₹ and km parsing
-        AppConfigRepository.applyAppConfigFromMap(
-            mapOf(
-                "rapidoFareRegex" to "[broken((",
-                "rapidoDistanceRegex" to "((invalid"
-            )
-        )
-        val (fallbackFare, _) = RideOfferParser.extractFareValue("₹55 + ₹10")
-        assertEquals(65.0, fallbackFare ?: 0.0, 0.01)
-        val fallbackDist = RideOfferParser.extractDistanceValue("2.5 km")
-        assertEquals(2.5, fallbackDist ?: 0.0, 0.01)
+        assertTrue(TextAnalysisEngine.hasAcceptAction("Accept"))
+        assertTrue(TextAnalysisEngine.hasAcceptAction("Go"))
+        assertTrue(TextAnalysisEngine.hasAcceptAction("Swipe to Accept"))
+        assertTrue(TextAnalysisEngine.hasAcceptAction("स्वीकार"))
+        assertFalse(TextAnalysisEngine.hasAcceptAction("Reject"))
+        assertFalse(TextAnalysisEngine.hasAcceptAction("Skip"))
     }
 
     @Test
     fun `test viewIdResourceName-first matching accepts regional Gujarati Hindi Tamil buttons and excludes reject buttons`() {
-        AppConfigRepository.applyAppConfigFromMap(
-            mapOf(
-                "rapidoAcceptViewIds" to "btn_accept,btn_accept_order,accept_button",
-                "rapidoRejectKeywords" to "Reject,Decline,Skip,Pass,Dismiss"
-            ),
-            persistToCache = false
-        )
-
         // Reject keywords must NEVER be misidentified as Accept actions
-        listOf("Reject", "Decline", "Skip", "Pass", "Dismiss", "Skip Ride").forEach { rejectLabel ->
+        listOf("Reject", "Decline", "Skip", "Pass", "Skip Ride").forEach { rejectLabel ->
             assertTrue("Expected isRejectAction=true for '$rejectLabel'", RideOfferParser.isRejectAction(rejectLabel))
             assertFalse("Expected isAcceptAction=false for '$rejectLabel'", RideOfferParser.isAcceptAction(rejectLabel))
             assertFalse("Expected TextAnalysisEngine.hasAcceptAction=false for '$rejectLabel'", TextAnalysisEngine.hasAcceptAction(rejectLabel))
         }
 
         // Regional labels (Gujarati, Hindi, Tamil) backed by com.rapido.rider:id/btn_accept_order
-        // must match strictly by viewIdResourceName while skipping Reject/Dismiss buttons placed before them.
+        // must match strictly by viewIdResourceName while skipping Reject/Skip buttons placed before them.
         listOf("સ્વીકારો", "स्वीकार करें", "ஏற்றுக்கொள்").forEach { localizedAcceptLabel ->
             @Suppress("DEPRECATION")
             val card = AccessibilityNodeInfo.obtain()
@@ -792,10 +776,10 @@ class RideOfferParserTest {
             pickup.text = "Pickup 1.1 km"
             pickup.setBoundsInScreen(Rect(260, 210, 560, 260))
 
-            // Reject button placed FIRST in tree with custom remote reject keyword "Dismiss"
+            // Reject button placed FIRST in tree with built-in reject keyword "Skip"
             @Suppress("DEPRECATION")
             val rejectBtn = AccessibilityNodeInfo.obtain()
-            rejectBtn.text = "Dismiss"
+            rejectBtn.text = "Skip"
             rejectBtn.viewIdResourceName = "com.rapido.rider:id/btn_reject_order"
             rejectBtn.isClickable = true
             rejectBtn.isEnabled = true
@@ -828,27 +812,13 @@ class RideOfferParserTest {
     }
 
     @Test
-    fun `test dynamic rapidoLeftSidebarWidthRatio and rapidoSeeMoreOrdersKeywords`() {
-        // With wider sidebar ratio (0.35 on 1080px -> cutoff 378px), a strip at x=0..340 is excluded
-        AppConfigRepository.applyAppConfigFromMap(
-            mapOf(
-                "rapidoLeftSidebarWidthRatio" to 0.35,
-                "rapidoSeeMoreOrdersKeywords" to "और ऑर्डर,extra rides"
-            ),
-            persistToCache = false
-        )
-        assertTrue(RideOfferParser.isLeftSidebarNode(Rect(0, 150, 340, 800), screenWidthPx = 1080))
+    fun `test built-in rapidoLeftSidebarWidthRatio and seeMoreOrdersKeywords`() {
+        // Built-in ratio (0.22 on 1080px -> cutoff 237px): strip at x=0..190 is excluded, x=400..1040 is included
+        assertTrue(RideOfferParser.isLeftSidebarNode(Rect(0, 150, 190, 800), screenWidthPx = 1080))
         assertFalse(RideOfferParser.isLeftSidebarNode(Rect(400, 150, 1040, 800), screenWidthPx = 1080))
-        assertTrue(RideOfferParser.isSeeMoreOrdersText("2 और ऑर्डर देखें"))
-        assertTrue(RideOfferParser.isSeeMoreOrdersText("Tap for extra rides"))
-
-        // Lowering sidebar ratio to 0.15 (cutoff 162px) includes x=180..340 as normal card area
-        AppConfigRepository.applyAppConfigFromMap(
-            mapOf("rapidoLeftSidebarWidthRatio" to 0.15),
-            persistToCache = false
-        )
-        assertFalse(RideOfferParser.isLeftSidebarNode(Rect(180, 150, 340, 800), screenWidthPx = 1080))
-        assertTrue(RideOfferParser.isLeftSidebarNode(Rect(0, 150, 150, 800), screenWidthPx = 1080))
+        assertTrue(RideOfferParser.isSeeMoreOrdersText("See 1 more orders >"))
+        assertTrue(RideOfferParser.isSeeMoreOrdersText("View 3 more orders"))
+        assertFalse(RideOfferParser.isSeeMoreOrdersText("Accept Order"))
     }
 
     @Test
@@ -975,6 +945,224 @@ class RideOfferParserTest {
         val (fallbackPayload, hasLiveAfterClear) = RapidoAccessibilityService.buildDiagnosticClipboardPayload(context)
         assertFalse(hasLiveAfterClear)
         assertTrue(fallbackPayload.contains("NO_RAPIDO_SCREEN_CAPTURED_YET"))
+    }
+
+    @Test
+    fun `test pure Jetpack Compose View hierarchy 8 plus levels deep with zero CardView and zero viewId isolates multiple cards`() {
+        fun composeNode(bounds: Rect? = null, text: String? = null, clickable: Boolean = false): AccessibilityNodeInfo {
+            @Suppress("DEPRECATION")
+            val node = AccessibilityNodeInfo.obtain()
+            node.className = "android.view.View"
+            node.viewIdResourceName = null
+            if (text != null) node.text = text
+            node.isClickable = clickable
+            node.isEnabled = true
+            if (bounds != null) node.setBoundsInScreen(bounds)
+            return node
+        }
+
+        val root = composeNode(Rect(0, 0, 1080, 2400))
+
+        // Left mini-tab sidebar with Accept-like/fare noise must be excluded by bottom-up fallback
+        val leftSidebar = composeNode(Rect(0, 120, 190, 900))
+        val sidebarFare = composeNode(Rect(10, 160, 170, 220), text = "₹40")
+        val sidebarDist = composeNode(Rect(10, 230, 170, 270), text = "0.5 km")
+        val sidebarAccept = composeNode(Rect(10, 280, 170, 350), text = "Accept", clickable = true)
+        org.robolectric.Shadows.shadowOf(leftSidebar).addChild(sidebarFare)
+        org.robolectric.Shadows.shadowOf(leftSidebar).addChild(sidebarDist)
+        org.robolectric.Shadows.shadowOf(leftSidebar).addChild(sidebarAccept)
+        org.robolectric.Shadows.shadowOf(root).addChild(leftSidebar)
+
+        // Pure Compose deep wrapper chain (levels 1..5)
+        val composeView = composeNode(Rect(0, 0, 1080, 2400))
+        val androidComposeView = composeNode(Rect(0, 0, 1080, 2400))
+        val screenContainer = composeNode(Rect(220, 100, 1060, 2200))
+        val listSurface = composeNode(Rect(220, 100, 1060, 2200))
+        org.robolectric.Shadows.shadowOf(root).addChild(composeView)
+        org.robolectric.Shadows.shadowOf(composeView).addChild(androidComposeView)
+        org.robolectric.Shadows.shadowOf(androidComposeView).addChild(screenContainer)
+        org.robolectric.Shadows.shadowOf(screenContainer).addChild(listSurface)
+
+        fun buildDeepComposeCard(
+            topY: Int,
+            fareStr: String,
+            tipNoise: String?,
+            pickupDist: String,
+            pickupAddr: String,
+            dropDist: String,
+            dropAddr: String
+        ): Pair<AccessibilityNodeInfo, AccessibilityNodeInfo> {
+            // Level 5 -> 6 -> 7 (card root) -> 8 (sections) -> 9 (leaf text/button wrappers)
+            val cardBounds = Rect(240, topY, 1040, topY + 560)
+            val cardSlot = composeNode(cardBounds)
+            val cardSurface = composeNode(cardBounds)
+            org.robolectric.Shadows.shadowOf(cardSlot).addChild(cardSurface)
+
+            // Header with fare (and optional tip noise) + nested pickup/drop sections
+            val headerCol = composeNode(Rect(260, topY + 20, 1020, topY + 120))
+            val fareBox = composeNode(Rect(260, topY + 20, 560, topY + 80))
+            val fareLeaf = composeNode(Rect(260, topY + 20, 560, topY + 80), text = fareStr)
+            org.robolectric.Shadows.shadowOf(fareBox).addChild(fareLeaf)
+            org.robolectric.Shadows.shadowOf(headerCol).addChild(fareBox)
+            if (tipNoise != null) {
+                val noiseLeaf = composeNode(Rect(570, topY + 20, 1010, topY + 80), text = tipNoise)
+                org.robolectric.Shadows.shadowOf(headerCol).addChild(noiseLeaf)
+            }
+
+            // Pickup section nested deeper than drop section to verify DFS reading order
+            val pickupSection = composeNode(Rect(260, topY + 130, 1020, topY + 250))
+            val pickupDistNode = composeNode(Rect(260, topY + 135, 500, topY + 180), text = pickupDist)
+            val pickupAddrWrapper = composeNode(Rect(260, topY + 185, 1000, topY + 240))
+            val pickupAddrInner = composeNode(Rect(260, topY + 185, 1000, topY + 240))
+            val pickupAddrLeaf = composeNode(Rect(260, topY + 185, 1000, topY + 240), text = pickupAddr)
+            org.robolectric.Shadows.shadowOf(pickupAddrInner).addChild(pickupAddrLeaf)
+            org.robolectric.Shadows.shadowOf(pickupAddrWrapper).addChild(pickupAddrInner)
+            org.robolectric.Shadows.shadowOf(pickupSection).addChild(pickupDistNode)
+            org.robolectric.Shadows.shadowOf(pickupSection).addChild(pickupAddrWrapper)
+
+            val dropSection = composeNode(Rect(260, topY + 260, 1020, topY + 380))
+            val dropDistNode = composeNode(Rect(260, topY + 265, 500, topY + 310), text = dropDist)
+            val dropAddrLeaf = composeNode(Rect(260, topY + 315, 1000, topY + 370), text = dropAddr)
+            org.robolectric.Shadows.shadowOf(dropSection).addChild(dropDistNode)
+            org.robolectric.Shadows.shadowOf(dropSection).addChild(dropAddrLeaf)
+
+            // Footer with Skip + deeply wrapped clickable Compose Accept button (non-clickable Text inside clickable Surface)
+            val footerRow = composeNode(Rect(260, topY + 410, 1020, topY + 530))
+            val skipBtn = composeNode(Rect(260, topY + 420, 480, topY + 520), text = "Skip", clickable = true)
+            val acceptBounds = Rect(520, topY + 420, 1010, topY + 520)
+            val acceptClickableSurface = composeNode(acceptBounds, clickable = true)
+            val acceptRow = composeNode(acceptBounds)
+            val acceptInnerBox = composeNode(acceptBounds)
+            val acceptTextLeaf = composeNode(acceptBounds, text = "Accept", clickable = false)
+            org.robolectric.Shadows.shadowOf(acceptInnerBox).addChild(acceptTextLeaf)
+            org.robolectric.Shadows.shadowOf(acceptRow).addChild(acceptInnerBox)
+            org.robolectric.Shadows.shadowOf(acceptClickableSurface).addChild(acceptRow)
+
+            org.robolectric.Shadows.shadowOf(footerRow).addChild(skipBtn)
+            org.robolectric.Shadows.shadowOf(footerRow).addChild(acceptClickableSurface)
+
+            org.robolectric.Shadows.shadowOf(cardSurface).addChild(headerCol)
+            org.robolectric.Shadows.shadowOf(cardSurface).addChild(pickupSection)
+            org.robolectric.Shadows.shadowOf(cardSurface).addChild(dropSection)
+            org.robolectric.Shadows.shadowOf(cardSurface).addChild(footerRow)
+
+            return cardSlot to acceptClickableSurface
+        }
+
+        val (card1Slot, acceptSurface1) = buildDeepComposeCard(
+            topY = 140,
+            fareStr = "₹55 + ₹10",
+            tipNoise = "Customer added ₹10.0 extra",
+            pickupDist = "0.9 km",
+            pickupAddr = "BTM Layout 2nd Stage",
+            dropDist = "3.4 km",
+            dropAddr = "Koramangala 4th Block"
+        )
+        val (card2Slot, acceptSurface2) = buildDeepComposeCard(
+            topY = 760,
+            fareStr = "₹125",
+            tipNoise = null,
+            pickupDist = "1.8 km",
+            pickupAddr = "Indiranagar 100 Feet Road",
+            dropDist = "6.2 km",
+            dropAddr = "MG Road Metro"
+        )
+
+        org.robolectric.Shadows.shadowOf(listSurface).addChild(card1Slot)
+        org.robolectric.Shadows.shadowOf(listSurface).addChild(card2Slot)
+
+        // Direct bottom-up detector must isolate strictly 2 cards and ignore sidebar
+        val bottomUpContainers = RideOfferParser.findCardContainersFromAcceptNodes(root, screenWidthPx = 1080)
+        assertEquals(2, bottomUpContainers.size)
+
+        // End-to-end parseCards must isolate both cards cleanly with zero CardView / zero viewIdResourceName
+        val offers = RideOfferParser.parseCards(listOf(root), screenWidthPx = 1080)
+        assertEquals(2, offers.size)
+
+        val offer1 = offers[0]
+        assertEquals(65.0, offer1.totalFare ?: 0.0, 0.01)
+        assertEquals(0.9, offer1.pickupDistanceKm ?: 0.0, 0.01)
+        assertEquals(3.4, offer1.dropDistanceKm ?: 0.0, 0.01)
+        assertTrue(offer1.pickupLocation.contains("BTM Layout 2nd Stage"))
+        assertTrue(offer1.dropLocation.contains("Koramangala 4th Block"))
+        assertTrue(offer1.hasAcceptButton)
+        assertNotNull(offer1.acceptButton)
+        assertTrue(offer1.acceptButton?.isClickable == true)
+        val expectedAccept1Bounds = Rect()
+        val actualAccept1Bounds = Rect()
+        acceptSurface1.getBoundsInScreen(expectedAccept1Bounds)
+        offer1.acceptButton?.getBoundsInScreen(actualAccept1Bounds)
+        assertEquals(expectedAccept1Bounds, actualAccept1Bounds)
+
+        val offer2 = offers[1]
+        assertEquals(125.0, offer2.totalFare ?: 0.0, 0.01)
+        assertEquals(1.8, offer2.pickupDistanceKm ?: 0.0, 0.01)
+        assertEquals(6.2, offer2.dropDistanceKm ?: 0.0, 0.01)
+        assertTrue(offer2.pickupLocation.contains("Indiranagar 100 Feet Road"))
+        assertTrue(offer2.dropLocation.contains("MG Road Metro"))
+        assertTrue(offer2.hasAcceptButton)
+        assertNotNull(offer2.acceptButton)
+        assertTrue(offer2.acceptButton?.isClickable == true)
+        val expectedAccept2Bounds = Rect()
+        val actualAccept2Bounds = Rect()
+        acceptSurface2.getBoundsInScreen(expectedAccept2Bounds)
+        offer2.acceptButton?.getBoundsInScreen(actualAccept2Bounds)
+        assertEquals(expectedAccept2Bounds, actualAccept2Bounds)
+        assertFalse(actualAccept1Bounds == actualAccept2Bounds)
+    }
+
+    @Test
+    fun `test findCardContainers uses bottom-up Accept-anchored fallback when top-down matches 0 cards`() {
+        fun viewNode(bounds: Rect, text: String? = null, clickable: Boolean = false): AccessibilityNodeInfo {
+            @Suppress("DEPRECATION")
+            val node = AccessibilityNodeInfo.obtain()
+            node.className = "android.view.View"
+            node.viewIdResourceName = null
+            if (text != null) node.text = text
+            node.isClickable = clickable
+            node.isEnabled = true
+            node.setBoundsInScreen(bounds)
+            return node
+        }
+
+        // Tall cards (height = 1850 > 1800) inside an outer View so top-down heuristic (100..1800) finds 0 cards,
+        // forcing findCardContainers() to invoke findCardContainersFromAcceptNodes().
+        val root = viewNode(Rect(0, 0, 1080, 4000))
+        val scrollContainer = viewNode(Rect(0, 0, 1080, 4000))
+        scrollContainer.className = "android.widget.ScrollView"
+        org.robolectric.Shadows.shadowOf(root).addChild(scrollContainer)
+
+        fun buildTallComposeCard(topY: Int, fare: String, dist: String, loc: String): AccessibilityNodeInfo {
+            val card = viewNode(Rect(240, topY, 1040, topY + 1850))
+            // Single child wrapper first so childCount >= 2 wouldn't match even for smaller heights
+            val singleInner = viewNode(Rect(240, topY, 1040, topY + 1850))
+            val fareNode = viewNode(Rect(260, topY + 30, 600, topY + 100), text = fare)
+            val distNode = viewNode(Rect(260, topY + 120, 600, topY + 170), text = dist)
+            val locNode = viewNode(Rect(260, topY + 180, 960, topY + 240), text = loc)
+            val acceptBtn = viewNode(Rect(280, topY + 1650, 1000, topY + 1780), text = "Accept", clickable = true)
+
+            org.robolectric.Shadows.shadowOf(singleInner).addChild(fareNode)
+            org.robolectric.Shadows.shadowOf(singleInner).addChild(distNode)
+            org.robolectric.Shadows.shadowOf(singleInner).addChild(locNode)
+            org.robolectric.Shadows.shadowOf(singleInner).addChild(acceptBtn)
+            org.robolectric.Shadows.shadowOf(card).addChild(singleInner)
+            return card
+        }
+
+        val cardA = buildTallComposeCard(100, "₹88", "1.1 km", "HSR Layout")
+        val cardB = buildTallComposeCard(2050, "₹142", "2.6 km", "Whitefield")
+        org.robolectric.Shadows.shadowOf(scrollContainer).addChild(cardA)
+        org.robolectric.Shadows.shadowOf(scrollContainer).addChild(cardB)
+
+        val containers = RideOfferParser.findCardContainers(root, screenWidthPx = 1080)
+        assertEquals(2, containers.size)
+
+        val offers = RideOfferParser.parseCards(listOf(root), screenWidthPx = 1080)
+        assertEquals(2, offers.size)
+        assertEquals(88.0, offers[0].totalFare ?: 0.0, 0.01)
+        assertEquals(1.1, offers[0].pickupDistanceKm ?: 0.0, 0.01)
+        assertEquals(142.0, offers[1].totalFare ?: 0.0, 0.01)
+        assertEquals(2.6, offers[1].pickupDistanceKm ?: 0.0, 0.01)
     }
 }
 

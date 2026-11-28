@@ -406,7 +406,7 @@ open class RapidoAccessibilityService : AccessibilityService() {
                         put("acceptKeywordsCount", AppConfigRepository.effectiveRapidoAcceptKeywords().size)
                         put("rejectKeywordsCount", AppConfigRepository.effectiveRapidoRejectKeywords().size)
                         put("seeMoreKeywords", JSONArray(AppConfigRepository.effectiveRapidoSeeMoreOrdersKeywords()))
-                        put("autoExpandMoreOrders", activeConfig.rapidoAutoExpandMoreOrders)
+                        put("autoExpandMoreOrders", AppConfigRepository.isRapidoAutoExpandMoreOrdersEnabled())
                     }
                 )
                 put("nodeCount", nodesJson.length())
@@ -450,7 +450,7 @@ open class RapidoAccessibilityService : AccessibilityService() {
                         put("acceptKeywordsCount", AppConfigRepository.effectiveRapidoAcceptKeywords().size)
                         put("rejectKeywordsCount", AppConfigRepository.effectiveRapidoRejectKeywords().size)
                         put("seeMoreKeywords", JSONArray(AppConfigRepository.effectiveRapidoSeeMoreOrdersKeywords()))
-                        put("autoExpandMoreOrders", activeConfig.rapidoAutoExpandMoreOrders)
+                        put("autoExpandMoreOrders", AppConfigRepository.isRapidoAutoExpandMoreOrdersEnabled())
                     }
                 )
             }.toString(2).replace("\\/", "/")
