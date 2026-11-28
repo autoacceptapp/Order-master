@@ -634,6 +634,21 @@ object TextAnalysisEngine {
         return Regex("""\d+(?:[.,]\d+)?""").find(match.value)?.value?.replace(",", ".")?.toDoubleOrNull()
     }
 
+    private fun extractAllNumericGroups(match: MatchResult): List<Double> {
+        val values = mutableListOf<Double>()
+        for (i in 1 until match.groups.size) {
+            val value = match.groups[i]?.value?.replace(",", ".")?.toDoubleOrNull()
+            if (value != null) {
+                values.add(value)
+            }
+        }
+        if (values.isNotEmpty()) return values
+        return Regex("""\d+(?:[.,]\d+)?""")
+            .findAll(match.value)
+            .mapNotNull { it.value.replace(",", ".").toDoubleOrNull() }
+            .toList()
+    }
+
     /**
      * Extracts all currency amounts, correctly handling base fare + bonus tips/incentives
      * (e.g., "₹55", "₹55 + ₹10", "₹56 + ₹13", "₹95 + ₹23", "Rs. 70 + Rs. 15") while
@@ -656,24 +671,24 @@ object TextAnalysisEngine {
             RegexOption.IGNORE_CASE
         )
 
-        // 1. Direct currency matches (honor optional remote rapidoFareRegex first, fallback to built-in)
-        val remoteFareRegex = AppConfigRepository.effectiveRapidoFareRegex()
-        val remoteMatches = if (remoteFareRegex != null) {
-            remoteFareRegex.findAll(cleanText).toList()
-        } else {
-            emptyList()
-        }
-        val directMatches = if (remoteMatches.isNotEmpty()) {
-            remoteMatches
-        } else {
-            currencyRegex.findAll(cleanText).toList()
-        }
-        var lastValidMatch: MatchResult? = null
-        var hasPrimaryFareTag = false
+        fun processMatches(matches: List<MatchResult>, sumMatchGroups: Boolean) {
+            var lastValidMatch: MatchResult? = null
+            var hasPrimaryFareTag = false
 
-        for (match in directMatches) {
-            val amount = extractFirstNumericGroup(match)
-            if (amount != null && isValidRapidoFare(amount)) {
+            for (match in matches) {
+                val rawAmounts = if (sumMatchGroups) {
+                    extractAllNumericGroups(match)
+                } else {
+                    listOfNotNull(extractFirstNumericGroup(match))
+                }
+                val primaryAmount = rawAmounts.firstOrNull() ?: continue
+                val extraGroupAmounts = if (sumMatchGroups && rawAmounts.size > 1) {
+                    rawAmounts.drop(1).filter { it > 0.0 && it <= MAX_RAPIDO_FARE }
+                } else {
+                    emptyList()
+                }
+                val combinedMatchSum = primaryAmount + extraGroupAmounts.sum()
+
                 val trailingContext = cleanText.substring(
                     match.range.last + 1,
                     (match.range.last + 24).coerceAtMost(cleanText.length)
@@ -687,32 +702,63 @@ object TextAnalysisEngine {
                 val hasOldTag = oldTagRegex.containsMatchIn(trailingContext) ||
                     oldTagRegex.containsMatchIn(leadingContext)
 
-                if (breakdown.isEmpty()) {
-                    breakdown.add(amount)
-                    matchedCurrencyRanges.add(match.range)
-                    hasPrimaryFareTag = hasPrimaryTag && !hasOldTag
+                val prev = lastValidMatch
+                val between = if (prev != null && prev.range.last + 1 <= match.range.first) {
+                    cleanText.substring(prev.range.last + 1, match.range.first)
                 } else {
-                    val prev = lastValidMatch
-                    val between = if (prev != null && prev.range.last + 1 <= match.range.first) {
-                        cleanText.substring(prev.range.last + 1, match.range.first)
-                    } else {
-                        ""
+                    ""
+                }
+                val isAdditiveFollowUp = breakdown.isNotEmpty() && between.contains("+")
+
+                val isValidPrimary = isValidRapidoFare(primaryAmount) ||
+                    (extraGroupAmounts.isNotEmpty() && isValidRapidoFare(combinedMatchSum))
+                val isValidAdditive = isAdditiveFollowUp &&
+                    primaryAmount > 0.0 &&
+                    isValidRapidoFare(breakdown.sum() + combinedMatchSum)
+
+                if (isValidPrimary || isValidAdditive) {
+                    fun addMatchGroupsToBreakdown() {
+                        breakdown.add(primaryAmount)
+                        for (extra in extraGroupAmounts) {
+                            if (isValidRapidoFare(breakdown.sum() + extra)) {
+                                breakdown.add(extra)
+                            }
+                        }
                     }
-                    if (between.contains("+")) {
-                        // Explicit additive bonus/tip (e.g., "₹56 + ₹13")
-                        breakdown.add(amount)
+
+                    if (breakdown.isEmpty()) {
+                        addMatchGroupsToBreakdown()
                         matchedCurrencyRanges.add(match.range)
-                    } else if ((hasPrimaryTag && !hasOldTag) || (!hasPrimaryFareTag && !hasOldTag)) {
+                        hasPrimaryFareTag = hasPrimaryTag && !hasOldTag
+                    } else if (isAdditiveFollowUp) {
+                        addMatchGroupsToBreakdown()
+                        matchedCurrencyRanges.add(match.range)
+                    } else if (isValidPrimary && ((hasPrimaryTag && !hasOldTag) || (!hasPrimaryFareTag && !hasOldTag))) {
                         // Boosted/replacement fare inside the same card replaces earlier strikethrough/old fare
                         breakdown.clear()
-                        breakdown.add(amount)
                         matchedCurrencyRanges.clear()
+                        addMatchGroupsToBreakdown()
                         matchedCurrencyRanges.add(match.range)
                         hasPrimaryFareTag = hasPrimaryTag
                     }
+                    lastValidMatch = match
                 }
-                lastValidMatch = match
             }
+        }
+
+        // 1. Direct currency matches (honor optional remote rapidoFareRegex first, fallback to built-in)
+        val remoteFareRegex = AppConfigRepository.effectiveRapidoFareRegex()
+        val remoteMatches = if (remoteFareRegex != null) {
+            remoteFareRegex.findAll(cleanText).toList()
+        } else {
+            emptyList()
+        }
+        if (remoteMatches.isNotEmpty()) {
+            processMatches(remoteMatches, sumMatchGroups = true)
+        }
+        if (breakdown.isEmpty()) {
+            matchedCurrencyRanges.clear()
+            processMatches(currencyRegex.findAll(cleanText).toList(), sumMatchGroups = false)
         }
 
         // 2. Plus component bonuses/tips (e.g. "+ ₹10", "+ ₹13", "+ 20" - valid tip/bonus range ₹1 to ₹500)

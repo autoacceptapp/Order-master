@@ -1684,6 +1684,120 @@ class AuditRegressionTest {
             FloatingOverlayService.setActiveInstanceForTesting(null)
         }
     }
+
+    @Test
+    fun `extractCurrencies sums all captured numeric groups for multi-group remote fare regex and falls back cleanly`() {
+        try {
+            com.example.data.repository.AppConfigRepository.applyAppConfigFromMap(
+                data = mapOf(
+                    "rapidoFareRegex" to """(?:₹|INR|Rs\.?)\s*(\d+(?:\.\d{1,2})?)(?:\s*\+\s*(?:₹|INR|Rs\.?)?\s*(\d+(?:\.\d{1,2})?))?"""
+                ),
+                persistToCache = false
+            )
+
+            val (totalWithTip, breakdownWithTip) = TextAnalysisEngine.extractCurrencies("₹55 + ₹10")
+            assertEquals(65.0, totalWithTip ?: 0.0, 0.01)
+            assertEquals(listOf(55.0, 10.0), breakdownWithTip)
+
+            val (totalWithNoise, breakdownWithNoise) = TextAnalysisEngine.extractCurrencies("₹72 + ₹15 Customer added ₹15.0 extra")
+            assertEquals(87.0, totalWithNoise ?: 0.0, 0.01)
+            assertEquals(listOf(72.0, 15.0), breakdownWithNoise)
+
+            val (singleTotal, singleBreakdown) = TextAnalysisEngine.extractCurrencies("Trip Fare ₹80")
+            assertEquals(80.0, singleTotal ?: 0.0, 0.01)
+            assertEquals(listOf(80.0), singleBreakdown)
+
+            // Fallback guard: if remoteMatches captures only non-fare numbers (< MIN_RAPIDO_FARE),
+            // extractCurrencies must fall back to built-in currencyRegex instead of returning null.
+            com.example.data.repository.AppConfigRepository.applyAppConfigFromMap(
+                data = mapOf("rapidoFareRegex" to """Drop\s+(\d+)\s*km"""),
+                persistToCache = false
+            )
+            val (fallbackTotal, fallbackBreakdown) = TextAnalysisEngine.extractCurrencies("Drop 5 km Fare ₹85")
+            assertEquals(85.0, fallbackTotal ?: 0.0, 0.01)
+            assertEquals(listOf(85.0), fallbackBreakdown)
+        } finally {
+            com.example.data.repository.AppConfigRepository.applyAppConfigFromMap(null, persistToCache = false)
+        }
+    }
+
+    @Test
+    fun `TYPE_WINDOWS_CHANGED permits any non-self foreground app package and accessibility xml omits packageNames`() {
+        // Verify accessibility_service_config.xml has no android:packageNames restriction and includes typeWindowsChanged
+        val parser = context.resources.getXml(R.xml.accessibility_service_config)
+        var eventTypesAttr: String? = null
+        var packageNamesAttr: String? = null
+        while (parser.eventType != org.xmlpull.v1.XmlPullParser.END_DOCUMENT) {
+            if (parser.eventType == org.xmlpull.v1.XmlPullParser.START_TAG && parser.name == "accessibility-service") {
+                for (i in 0 until parser.attributeCount) {
+                    when (parser.getAttributeName(i)) {
+                        "accessibilityEventTypes" -> eventTypesAttr = parser.getAttributeValue(i)
+                        "packageNames" -> packageNamesAttr = parser.getAttributeValue(i)
+                    }
+                }
+            }
+            parser.next()
+        }
+        assertNull("accessibility_service_config.xml must not restrict android:packageNames", packageNamesAttr)
+        assertNotNull(eventTypesAttr)
+
+        val service = org.robolectric.Robolectric.buildService(RapidoAccessibilityService::class.java)
+            .create()
+            .get()
+        val targetPkg = RapidoAccessibilityService.TARGET_PACKAGE
+
+        try {
+            // Invoke applyServiceTargetPackage to apply runtime AccessibilityServiceInfo
+            service.applyServiceTargetPackage(targetPkg)
+            service.serviceInfo?.let { info ->
+                assertNull("Runtime AccessibilityServiceInfo.packageNames must be null", info.packageNames)
+                assertTrue(
+                    "Runtime eventTypes must include TYPE_WINDOWS_CHANGED",
+                    (info.eventTypes and AccessibilityEvent.TYPE_WINDOWS_CHANGED) != 0
+                )
+            }
+
+            // Arbitrary foreground packages must be permitted for TYPE_WINDOWS_CHANGED
+            listOf(
+                null,
+                "",
+                "android",
+                "com.android.systemui",
+                "com.google.android.apps.maps",
+                "com.miui.home",
+                "com.whatsapp",
+                targetPkg
+            ).forEach { pkg ->
+                assertTrue(
+                    "TYPE_WINDOWS_CHANGED should allow non-self package '$pkg'",
+                    service.shouldAllowEventPackage(AccessibilityEvent.TYPE_WINDOWS_CHANGED, pkg, targetPkg)
+                )
+            }
+
+            // Own package is always rejected even for TYPE_WINDOWS_CHANGED
+            assertFalse(
+                service.shouldAllowEventPackage(
+                    AccessibilityEvent.TYPE_WINDOWS_CHANGED,
+                    context.packageName,
+                    targetPkg
+                )
+            )
+
+            // Non-window-change events remain strictly restricted to targetPkg
+            listOf(
+                AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED,
+                AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED,
+                AccessibilityEvent.TYPE_VIEW_CLICKED
+            ).forEach { restrictedType ->
+                assertFalse(service.shouldAllowEventPackage(restrictedType, "com.google.android.apps.maps", targetPkg))
+                assertFalse(service.shouldAllowEventPackage(restrictedType, "com.android.systemui", targetPkg))
+                assertFalse(service.shouldAllowEventPackage(restrictedType, null, targetPkg))
+                assertTrue(service.shouldAllowEventPackage(restrictedType, targetPkg, targetPkg))
+            }
+        } finally {
+            service.onDestroy()
+        }
+    }
 }
 
 

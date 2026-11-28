@@ -552,10 +552,14 @@ open class RapidoAccessibilityService : AccessibilityService() {
 
     fun getEffectiveTargetPackage(): String = AppConfigRepository.effectiveRapidoTargetPackage()
 
-    private fun applyServiceTargetPackage(targetPkg: String) {
+    @androidx.annotation.VisibleForTesting
+    internal fun applyServiceTargetPackage(targetPkg: String) {
         try {
             val info = serviceInfo ?: AccessibilityServiceInfo()
-            info.packageNames = arrayOf(targetPkg)
+            // Keep packageNames null at OS level so system TYPE_WINDOWS_CHANGED events (null/"android"/"com.android.systemui")
+            // for floating TYPE_APPLICATION_OVERLAY popups over other apps reach onAccessibilityEvent().
+            // Non-window-change events and getAllRootWindows() still filter strictly to targetPkg.
+            info.packageNames = null
             info.eventTypes = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED or
                     AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED or
                     AccessibilityEvent.TYPE_VIEW_CLICKED or
@@ -567,7 +571,7 @@ open class RapidoAccessibilityService : AccessibilityService() {
             serviceInfo = info
             lastAppliedTargetPackage = targetPkg
         } catch (e: Exception) {
-            Log.w(TAG, "Unable to update AccessibilityServiceInfo packageNames to $targetPkg: ${e.message}")
+            Log.w(TAG, "Unable to update AccessibilityServiceInfo for target $targetPkg: ${e.message}")
         }
     }
 
@@ -681,7 +685,8 @@ open class RapidoAccessibilityService : AccessibilityService() {
         isServiceRunning = true
         instance = this
 
-        // CRITICAL: Explicitly set AccessibilityServiceInfo packageNames to effective remote target driver app
+        // Configure AccessibilityServiceInfo with unrestricted packageNames so TYPE_WINDOWS_CHANGED
+        // reaches onAccessibilityEvent(); shouldAllowEventPackage() & getAllRootWindows() filter strictly to targetPkg.
         val targetPkg = getEffectiveTargetPackage()
         applyServiceTargetPackage(targetPkg)
 
@@ -934,12 +939,9 @@ open class RapidoAccessibilityService : AccessibilityService() {
             return false
         }
         if (eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED) {
-            // Allow null/"android"/"com.android.systemui" (and non-self windows) so overlay popups
-            // over other apps proceed to getAllRootWindows(), which strictly filters windows to targetPkg.
-            return pkg.isEmpty() ||
-                pkg == targetPkg ||
-                pkg == "android" ||
-                pkg == "com.android.systemui"
+            // Allow any non-self package for TYPE_WINDOWS_CHANGED so floating TYPE_APPLICATION_OVERLAY popups
+            // appearing over any foreground app proceed to getAllRootWindows(), which strictly filters windows to targetPkg.
+            return true
         }
         return pkg.isNotEmpty() && pkg == targetPkg
     }
