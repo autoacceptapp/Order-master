@@ -18,6 +18,7 @@ import android.util.Log
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import com.example.data.repository.AppConfigRepository
 import kotlin.coroutines.resume
 import kotlinx.coroutines.CoroutineScope
@@ -557,7 +558,8 @@ open class RapidoAccessibilityService : AccessibilityService() {
             info.packageNames = arrayOf(targetPkg)
             info.eventTypes = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED or
                     AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED or
-                    AccessibilityEvent.TYPE_VIEW_CLICKED
+                    AccessibilityEvent.TYPE_VIEW_CLICKED or
+                    AccessibilityEvent.TYPE_WINDOWS_CHANGED
             info.feedbackType = AccessibilityServiceInfo.FEEDBACK_GENERIC
             info.flags = AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS or
                     AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS or
@@ -700,6 +702,7 @@ open class RapidoAccessibilityService : AccessibilityService() {
             instance = null
         }
         isPendingExecution = false
+        FloatingOverlayService.setTemporarilyUntouchable(false)
         clearPendingCallbacksAndNodes()
         serviceScope.cancel()
         mainHandler.removeCallbacksAndMessages(null)
@@ -716,6 +719,7 @@ open class RapidoAccessibilityService : AccessibilityService() {
     override fun onInterrupt() {
         Log.w(TAG, "Accessibility Service interrupted.")
         isPendingExecution = false
+        FloatingOverlayService.setTemporarilyUntouchable(false)
         clearPendingCallbacksAndNodes()
     }
 
@@ -727,20 +731,23 @@ open class RapidoAccessibilityService : AccessibilityService() {
             return
         }
 
-        // 1. Strict Target Package Filtering (Prevent Self-Scanning & Infinite Loops)
-        // Uses remote-configurable rapidoTargetPackage (default: "com.rapido.rider").
-        val targetPkg = getEffectiveTargetPackage()
-        val eventPkg = event.packageName?.toString() ?: ""
-        if (eventPkg.isEmpty() || eventPkg == packageName || eventPkg != targetPkg) {
-            return
-        }
-
-        // 2. Monitor specified event types: TYPE_WINDOW_STATE_CHANGED, TYPE_WINDOW_CONTENT_CHANGED, TYPE_VIEW_CLICKED
+        // 1. Monitor specified event types: TYPE_WINDOW_STATE_CHANGED, TYPE_WINDOW_CONTENT_CHANGED, TYPE_VIEW_CLICKED, TYPE_WINDOWS_CHANGED
         val eventType = event.eventType
         if (eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
             eventType != AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED &&
-            eventType != AccessibilityEvent.TYPE_VIEW_CLICKED
+            eventType != AccessibilityEvent.TYPE_VIEW_CLICKED &&
+            eventType != AccessibilityEvent.TYPE_WINDOWS_CHANGED
         ) {
+            return
+        }
+
+        // 2. Strict Target Package Filtering (Prevent Self-Scanning & Infinite Loops)
+        // Uses remote-configurable rapidoTargetPackage (default: "com.rapido.rider").
+        // Never drop TYPE_WINDOWS_CHANGED when event.packageName is null, "android", or "com.android.systemui"
+        // so floating TYPE_APPLICATION_OVERLAY popups over other apps reach getAllRootWindows().
+        val targetPkg = getEffectiveTargetPackage()
+        val eventPkg = event.packageName?.toString() ?: ""
+        if (!shouldAllowEventPackage(eventType, eventPkg, targetPkg)) {
             return
         }
 
@@ -911,6 +918,32 @@ open class RapidoAccessibilityService : AccessibilityService() {
         }
     }
 
+    @androidx.annotation.VisibleForTesting
+    internal fun shouldAllowEventPackage(
+        eventType: Int,
+        eventPkg: String?,
+        targetPkg: String
+    ): Boolean {
+        val pkg = eventPkg ?: ""
+        val ownPkg = try {
+            packageName
+        } catch (_: Exception) {
+            ""
+        }
+        if (ownPkg.isNotEmpty() && pkg == ownPkg) {
+            return false
+        }
+        if (eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED) {
+            // Allow null/"android"/"com.android.systemui" (and non-self windows) so overlay popups
+            // over other apps proceed to getAllRootWindows(), which strictly filters windows to targetPkg.
+            return pkg.isEmpty() ||
+                pkg == targetPkg ||
+                pkg == "android" ||
+                pkg == "com.android.systemui"
+        }
+        return pkg.isNotEmpty() && pkg == targetPkg
+    }
+
     /**
      * Fast, low-cost pre-filtering check to eliminate battery drain and CPU spikes.
      * Prevents invoking getAllRootWindows() and deep UI tree scans on frequent non-offer events
@@ -918,8 +951,10 @@ open class RapidoAccessibilityService : AccessibilityService() {
      */
     internal fun isPotentialOfferEvent(event: AccessibilityEvent): Boolean {
         // TYPE_WINDOW_STATE_CHANGED represents new dialogs, bottom sheets, or activities popping up.
-        // Always permit this event type for full evaluation.
-        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+        // TYPE_WINDOWS_CHANGED represents window-stack updates including floating TYPE_APPLICATION_OVERLAY popups.
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
+            event.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED
+        ) {
             return true
         }
 
@@ -965,69 +1000,60 @@ open class RapidoAccessibilityService : AccessibilityService() {
             }
         }
 
-        // 2. Shallow inspection of event source node (depth <= 2, bounded nodes)
-        val source = try {
-            event.source
-        } catch (_: Exception) {
-            null
-        }
+        // 2. Bounded BFS inspection of event source node (depth <= 6, capped at 35 nodes)
+        // Also permit any content change originating from a TYPE_APPLICATION_OVERLAY window.
+        val source = getEventSourceNode(event)
 
         if (source != null) {
             try {
-                val sourceText = source.text?.toString() ?: ""
-                val sourceDesc = source.contentDescription?.toString() ?: ""
-                val sourceId = source.viewIdResourceName ?: ""
-
-                if (isAcceptAction(sourceText) || isAcceptAction(sourceDesc) || isRapidoAcceptId(sourceId) ||
-                    isRejectAction(sourceText) || isRejectAction(sourceDesc) || isRapidoRejectId(sourceId) ||
-                    OFFER_SIGNAL_REGEX.containsMatchIn(sourceText) ||
-                    OFFER_SIGNAL_REGEX.containsMatchIn(sourceDesc)
-                ) {
+                if (isApplicationOverlayWindow(source)) {
                     return true
                 }
 
-                // Check immediate children (bounded to 10 nodes max)
-                val childLimit = minOf(source.childCount, 10)
-                for (i in 0 until childLimit) {
-                    val child = source.getChild(i)
-                    if (child != null) {
-                        try {
-                            val cText = child.text?.toString() ?: ""
-                            val cDesc = child.contentDescription?.toString() ?: ""
-                            val cId = child.viewIdResourceName ?: ""
+                val queue = ArrayDeque<Pair<AccessibilityNodeInfo, Int>>()
+                queue.add(Pair(source, 0))
+                var inspectedCount = 0
+                var enqueuedCount = 1
+                val maxDepth = 6
+                val maxNodes = 35
 
-                            val match = isAcceptAction(cText) || isAcceptAction(cDesc) || isRapidoAcceptId(cId) ||
-                                    isRejectAction(cText) || isRejectAction(cDesc) || isRapidoRejectId(cId) ||
-                                    OFFER_SIGNAL_REGEX.containsMatchIn(cText) ||
-                                    OFFER_SIGNAL_REGEX.containsMatchIn(cDesc)
+                try {
+                    while (queue.isNotEmpty() && inspectedCount < maxNodes) {
+                        val (node, depth) = queue.removeFirst()
+                        inspectedCount++
+                        try {
+                            val nodeText = node.text?.toString() ?: ""
+                            val nodeDesc = node.contentDescription?.toString() ?: ""
+                            val nodeId = node.viewIdResourceName ?: ""
+
+                            val match = isAcceptAction(nodeText) || isAcceptAction(nodeDesc) || isRapidoAcceptId(nodeId) ||
+                                isRejectAction(nodeText) || isRejectAction(nodeDesc) || isRapidoRejectId(nodeId) ||
+                                OFFER_SIGNAL_REGEX.containsMatchIn(nodeText) ||
+                                OFFER_SIGNAL_REGEX.containsMatchIn(nodeDesc)
                             if (match) {
                                 return true
                             }
 
-                            // Shallow inspection of grandchildren (bounded to 6 max)
-                            val grandChildLimit = minOf(child.childCount, 6)
-                            for (j in 0 until grandChildLimit) {
-                                val gc = child.getChild(j)
-                                if (gc != null) {
-                                    try {
-                                        val gcText = gc.text?.toString() ?: ""
-                                        val gcDesc = gc.contentDescription?.toString() ?: ""
-                                        val gcId = gc.viewIdResourceName ?: ""
-
-                                        val gcMatch = isAcceptAction(gcText) || isAcceptAction(gcDesc) || isRapidoAcceptId(gcId) ||
-                                                isRejectAction(gcText) || isRejectAction(gcDesc) || isRapidoRejectId(gcId) ||
-                                                OFFER_SIGNAL_REGEX.containsMatchIn(gcText) ||
-                                                OFFER_SIGNAL_REGEX.containsMatchIn(gcDesc)
-                                        if (gcMatch) {
-                                            return true
-                                        }
-                                    } finally {
-                                        recycleNode(gc)
-                                    }
+                            if (depth < maxDepth && enqueuedCount < maxNodes) {
+                                val childCount = node.childCount
+                                for (i in 0 until childCount) {
+                                    if (enqueuedCount >= maxNodes) break
+                                    val child = node.getChild(i) ?: continue
+                                    queue.add(Pair(child, depth + 1))
+                                    enqueuedCount++
                                 }
                             }
                         } finally {
-                            recycleNode(child)
+                            if (depth > 0) {
+                                recycleNode(node)
+                            }
+                        }
+                    }
+                } finally {
+                    while (queue.isNotEmpty()) {
+                        val (remaining, depth) = queue.removeFirst()
+                        if (depth > 0) {
+                            recycleNode(remaining)
                         }
                     }
                 }
@@ -1036,7 +1062,7 @@ open class RapidoAccessibilityService : AccessibilityService() {
             }
         }
 
-        // If no offer signal is detected in the event text, description, or immediate source node, discard it.
+        // If no offer signal is detected in the event text, description, or bounded source subtree, discard it.
         return false
     }
 
@@ -1408,7 +1434,7 @@ open class RapidoAccessibilityService : AccessibilityService() {
                             ?: if (targetNode.isClickable) {
                                 val b = Rect()
                                 targetNode.getBoundsInScreen(b)
-                                if (b.height() <= 280 && (cardBounds.isEmpty || b.height() <= cardBounds.height() * 0.45f)) {
+                                if (b.height() <= maxButtonHeightPx() && (cardBounds.isEmpty || b.height() <= cardBounds.height() * 0.45f)) {
                                     @Suppress("DEPRECATION")
                                     AccessibilityNodeInfo.obtain(targetNode)
                                 } else null
@@ -1551,6 +1577,242 @@ open class RapidoAccessibilityService : AccessibilityService() {
         return null
     }
 
+    internal fun maxButtonHeightPx(): Int {
+        val density = try {
+            resources?.displayMetrics?.density?.takeIf { it > 0f }
+                ?: Resources.getSystem().displayMetrics.density.takeIf { it > 0f }
+                ?: 1.0f
+        } catch (_: Exception) {
+            1.0f
+        }
+        return maxOf(400, (120f * density).toInt())
+    }
+
+    @androidx.annotation.VisibleForTesting
+    internal open fun getEventSourceNode(event: AccessibilityEvent): AccessibilityNodeInfo? {
+        return try {
+            event.source
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    @androidx.annotation.VisibleForTesting
+    internal open fun isApplicationOverlayWindow(node: AccessibilityNodeInfo?): Boolean {
+        if (node == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP) return false
+        val win = try {
+            node.window
+        } catch (_: Exception) {
+            null
+        } ?: return false
+        return try {
+            win.type == AccessibilityWindowInfo.TYPE_SYSTEM
+        } finally {
+            @Suppress("DEPRECATION")
+            try {
+                win.recycle()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    @androidx.annotation.VisibleForTesting
+    internal fun findMatchingLiveOffer(
+        originalOffer: ParsedRideOffer,
+        liveOffers: List<ParsedRideOffer>
+    ): ParsedRideOffer? {
+        if (liveOffers.isEmpty()) return null
+
+        val matching = liveOffers.filter { candidate ->
+            val fareMatch = when {
+                originalOffer.totalFare != null && candidate.totalFare != null ->
+                    kotlin.math.abs(originalOffer.totalFare - candidate.totalFare) <= 1.0
+                originalOffer.totalFare == null && candidate.totalFare == null -> true
+                else -> false
+            }
+            val pickupMatch = when {
+                originalOffer.pickupDistanceKm != null && candidate.pickupDistanceKm != null ->
+                    kotlin.math.abs(originalOffer.pickupDistanceKm - candidate.pickupDistanceKm) <= 0.2
+                originalOffer.pickupDistanceKm == null && candidate.pickupDistanceKm == null -> true
+                else -> false
+            }
+            fareMatch && pickupMatch
+        }
+
+        if (matching.isNotEmpty()) {
+            if (matching.size == 1 || originalOffer.bounds.isEmpty) {
+                return matching.first()
+            }
+            val origCenterY = originalOffer.bounds.centerY()
+            return matching.minByOrNull { candidate ->
+                if (candidate.bounds.isEmpty) Int.MAX_VALUE
+                else kotlin.math.abs(candidate.bounds.centerY() - origCenterY)
+            } ?: matching.first()
+        }
+
+        if (originalOffer.cardId.isNotEmpty()) {
+            liveOffers.firstOrNull { it.cardId == originalOffer.cardId }?.let { return it }
+        }
+
+        return null
+    }
+
+    @androidx.annotation.VisibleForTesting
+    internal fun shouldBringTargetToForeground(
+        targetNode: AccessibilityNodeInfo?,
+        rootWindows: List<AccessibilityNodeInfo>,
+        targetPkg: String,
+        screenWidthPx: Int,
+        screenHeightPx: Int,
+        fallbackBounds: Rect = Rect()
+    ): Boolean {
+        if (isApplicationOverlayWindow(targetNode)) return false
+        if (rootWindows.any { isApplicationOverlayWindow(it) }) return false
+
+        val hasVisibleTargetWindow = rootWindows.any { root ->
+            val pkg = root.packageName?.toString() ?: ""
+            pkg == targetPkg
+        }
+        if (!hasVisibleTargetWindow) return true
+
+        val bounds = Rect()
+        if (targetNode != null) {
+            targetNode.getBoundsInScreen(bounds)
+        } else if (!fallbackBounds.isEmpty) {
+            bounds.set(fallbackBounds)
+        }
+        if (bounds.isEmpty) return true
+
+        val screenRect = Rect(0, 0, screenWidthPx.coerceAtLeast(1), screenHeightPx.coerceAtLeast(1))
+        return !Rect.intersects(bounds, screenRect)
+    }
+
+    private suspend fun tryAcceptUsingTargetNode(
+        targetNode: AccessibilityNodeInfo,
+        liveCardBounds: Rect,
+        candidateWindows: List<AccessibilityNodeInfo>,
+        targetPkg: String,
+        screenWidthPx: Int,
+        screenHeightPx: Int,
+        isOverlayTarget: Boolean,
+        allowForegroundBring: Boolean
+    ): Boolean {
+        var clicked = false
+        val maxBtnHeight = maxButtonHeightPx()
+        val clickable = findClickableParentWithinCard(targetNode, liveCardBounds)
+            ?: if (targetNode.isClickable) {
+                val b = Rect()
+                targetNode.getBoundsInScreen(b)
+                if (b.height() <= maxBtnHeight && (liveCardBounds.isEmpty || b.height() <= liveCardBounds.height() * 0.45f)) {
+                    @Suppress("DEPRECATION")
+                    AccessibilityNodeInfo.obtain(targetNode)
+                } else null
+            } else null
+
+        try {
+            if (clickable != null) {
+                clicked = clickable.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                Log.i(TAG, "executeCardAcceptClick: fresh in-bounds ACTION_CLICK success=$clicked")
+            } else {
+                Log.i(TAG, "executeCardAcceptClick: no clickable button widget found within button size constraints")
+            }
+
+            // If ACTION_CLICK succeeded, verify whether the card or accept button is still on screen after 450ms
+            if (clicked) {
+                delay(450L)
+                val postClickWindows = getAllRootWindows()
+                var stillPresent = false
+                try {
+                    for (postRoot in postClickWindows) {
+                        val stillNode = findAcceptNodeInBounds(postRoot, liveCardBounds)
+                        if (stillNode != null) {
+                            stillPresent = true
+                            recycleNode(stillNode)
+                            break
+                        }
+                    }
+                    if (!stillPresent) {
+                        stillPresent = hasActiveRideOfferOnScreen(postClickWindows)
+                    }
+                } finally {
+                    for (postRoot in postClickWindows) {
+                        recycleNode(postRoot)
+                    }
+                }
+
+                if (stillPresent) {
+                    Log.w(TAG, "executeCardAcceptClick: card/accept button still on screen after 450ms despite ACTION_CLICK=true. Falling back to coordinate tap on Accept button node.")
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                        if (allowForegroundBring && !isOverlayTarget && shouldBringTargetToForeground(
+                                targetNode = targetNode,
+                                rootWindows = candidateWindows,
+                                targetPkg = targetPkg,
+                                screenWidthPx = screenWidthPx,
+                                screenHeightPx = screenHeightPx
+                            )
+                        ) {
+                            bringTargetAppToForeground()
+                            delay(100L)
+                        }
+                        var gestureDispatched = false
+                        try {
+                            FloatingOverlayService.setTemporarilyUntouchable(true)
+                            val freshRoots = getAllRootWindows()
+                            try {
+                                for (freshRoot in freshRoots) {
+                                    val freshAccept = findAcceptNodeInBounds(freshRoot, liveCardBounds) ?: continue
+                                    try {
+                                        gestureDispatched = executeAutoAcceptGesture(freshAccept)
+                                        if (gestureDispatched) break
+                                    } finally {
+                                        recycleNode(freshAccept)
+                                    }
+                                }
+                            } finally {
+                                for (freshRoot in freshRoots) {
+                                    recycleNode(freshRoot)
+                                }
+                            }
+                            if (!gestureDispatched) {
+                                gestureDispatched = executeAutoAcceptGesture(targetNode)
+                            }
+                        } finally {
+                            FloatingOverlayService.setTemporarilyUntouchable(false)
+                        }
+                        clicked = gestureDispatched
+                        Log.i(TAG, "executeCardAcceptClick: accept button node coordinate fallback success=$clicked")
+                    }
+                }
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                // If ACTION_CLICK was false or no clickable parent widget existed within size constraints,
+                // immediately fallback to coordinate tap on the actual Accept button node
+                if (allowForegroundBring && !isOverlayTarget && shouldBringTargetToForeground(
+                        targetNode = targetNode,
+                        rootWindows = candidateWindows,
+                        targetPkg = targetPkg,
+                        screenWidthPx = screenWidthPx,
+                        screenHeightPx = screenHeightPx
+                    )
+                ) {
+                    bringTargetAppToForeground()
+                    delay(250L)
+                }
+                clicked = try {
+                    FloatingOverlayService.setTemporarilyUntouchable(true)
+                    executeAutoAcceptGesture(targetNode)
+                } finally {
+                    FloatingOverlayService.setTemporarilyUntouchable(false)
+                }
+                Log.i(TAG, "executeCardAcceptClick: fresh in-bounds gesture success=$clicked")
+            }
+        } finally {
+            if (clickable != null && clickable !== targetNode) {
+                recycleNode(clickable)
+            }
+        }
+        return clicked
+    }
+
     /**
      * Executes the acceptance click specifically within the card's bounding box and verifies transition
      * to eliminate false-positive acceptance logs and announcements.
@@ -1566,7 +1828,7 @@ open class RapidoAccessibilityService : AccessibilityService() {
         lastProcessTime = SystemClock.elapsedRealtime()
 
         var clicked = false
-        val cardBounds = offer.bounds
+        var liveCardBounds = offer.bounds
 
         try {
             // Re-verify Global Kill Switch, Ban status, Licensing & Auto-Click toggle after the randomized delay
@@ -1586,100 +1848,77 @@ open class RapidoAccessibilityService : AccessibilityService() {
                 return
             }
 
-            // 1. Fresh Accept Node Lookup: Always prefer a fresh findAcceptNodeInBounds lookup
-            // from current getAllRootWindows() first (since retainedAcceptNode becomes stale when
-            // Rapido's countdown ring updates the UI).
+            // 1. Fresh Card Re-Parse & Accept Node Lookup after acceptDelayMs:
+            // Cards on Rapido's order list often shift vertically when another card expires/enters.
+            // Re-parse current windows and match the live card before clicking or tapping.
+            val (screenWFloat, screenHFloat) = getScreenDimensionsPx()
+            val screenWidthPx = screenWFloat.toInt()
+            val screenHeightPx = screenHFloat.toInt()
+            val targetPkg = getEffectiveTargetPackage()
+
             val rootWindows = getAllRootWindows()
+            var isOverlayTarget = false
+            var hasVisibleTargetWindow = false
             try {
-                for (root in rootWindows) {
-                    val targetNode = findAcceptNodeInBounds(root, cardBounds) ?: continue
+                val candidateWindows = rootWindows.filter { !isFloatingWidgetOrBubble(it) }
+                isOverlayTarget = candidateWindows.any { isApplicationOverlayWindow(it) }
+                hasVisibleTargetWindow = candidateWindows.any { (it.packageName?.toString() ?: "") == targetPkg }
+
+                val liveOffers = if (candidateWindows.isNotEmpty()) {
+                    RideOfferParser.parseCards(candidateWindows, screenWidthPx)
+                } else {
+                    emptyList()
+                }
+                val matchedLiveOffer = findMatchingLiveOffer(offer, liveOffers)
+                if (matchedLiveOffer != null && !matchedLiveOffer.bounds.isEmpty) {
+                    liveCardBounds = matchedLiveOffer.bounds
+                }
+
+                var liveAcceptButton: AccessibilityNodeInfo? = null
+                try {
+                    matchedLiveOffer?.acceptButton?.let { btn ->
+                        @Suppress("DEPRECATION")
+                        liveAcceptButton = AccessibilityNodeInfo.obtain(btn)
+                    }
+                } finally {
+                    liveOffers.forEach { it.acceptButton?.let { btn -> recycleNode(btn) } }
+                }
+
+                if (liveAcceptButton != null) {
                     try {
-                        val clickable = findClickableParentWithinCard(targetNode, cardBounds)
-                            ?: if (targetNode.isClickable) {
-                                val b = Rect()
-                                targetNode.getBoundsInScreen(b)
-                                if (b.height() <= 280 && (cardBounds.isEmpty || b.height() <= cardBounds.height() * 0.45f)) {
-                                    @Suppress("DEPRECATION")
-                                    AccessibilityNodeInfo.obtain(targetNode)
-                                } else null
-                            } else null
-
-                        if (clickable != null) {
-                            clicked = clickable.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-                            Log.i(TAG, "executeCardAcceptClick: fresh in-bounds ACTION_CLICK success=$clicked")
-                        } else {
-                            Log.i(TAG, "executeCardAcceptClick: no clickable button widget found within button size constraints")
-                        }
-
-                        // If ACTION_CLICK succeeded, verify whether the card or accept button is still on screen after 450ms
-                        if (clicked) {
-                            delay(450L)
-                            val postClickWindows = getAllRootWindows()
-                            var stillPresent = false
-                            try {
-                                for (postRoot in postClickWindows) {
-                                    val stillNode = findAcceptNodeInBounds(postRoot, cardBounds)
-                                    if (stillNode != null) {
-                                        stillPresent = true
-                                        recycleNode(stillNode)
-                                        break
-                                    }
-                                }
-                                if (!stillPresent) {
-                                    stillPresent = hasActiveRideOfferOnScreen(postClickWindows)
-                                }
-                            } finally {
-                                for (postRoot in postClickWindows) {
-                                    recycleNode(postRoot)
-                                }
-                            }
-
-                            if (stillPresent) {
-                                Log.w(TAG, "executeCardAcceptClick: card/accept button still on screen after 450ms despite ACTION_CLICK=true. Falling back to coordinate tap on Accept button node.")
-                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                                    bringTargetAppToForeground()
-                                    delay(100L)
-                                    FloatingOverlayService.setTemporarilyUntouchable(true)
-                                    val freshRoots = getAllRootWindows()
-                                    var gestureDispatched = false
-                                    try {
-                                        for (freshRoot in freshRoots) {
-                                            val freshAccept = findAcceptNodeInBounds(freshRoot, cardBounds) ?: continue
-                                            try {
-                                                gestureDispatched = executeAutoAcceptGesture(freshAccept)
-                                                if (gestureDispatched) break
-                                            } finally {
-                                                recycleNode(freshAccept)
-                                            }
-                                        }
-                                    } finally {
-                                        for (freshRoot in freshRoots) {
-                                            recycleNode(freshRoot)
-                                        }
-                                    }
-                                    if (!gestureDispatched) {
-                                        gestureDispatched = executeAutoAcceptGesture(targetNode)
-                                    }
-                                    clicked = gestureDispatched
-                                    Log.i(TAG, "executeCardAcceptClick: accept button node coordinate fallback success=$clicked")
-                                }
-                            }
-                        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                            // If ACTION_CLICK was false or no clickable parent widget existed within size constraints,
-                            // immediately fallback to coordinate tap on the actual Accept button node
-                            bringTargetAppToForeground()
-                            delay(250L)
-                            FloatingOverlayService.setTemporarilyUntouchable(true)
-                            clicked = executeAutoAcceptGesture(targetNode)
-                            Log.i(TAG, "executeCardAcceptClick: fresh in-bounds gesture success=$clicked")
-                        }
-
-                        if (clickable != null && clickable !== targetNode) {
-                            recycleNode(clickable)
-                        }
-                        if (clicked) break
+                        clicked = tryAcceptUsingTargetNode(
+                            targetNode = liveAcceptButton!!,
+                            liveCardBounds = liveCardBounds,
+                            candidateWindows = candidateWindows,
+                            targetPkg = targetPkg,
+                            screenWidthPx = screenWidthPx,
+                            screenHeightPx = screenHeightPx,
+                            isOverlayTarget = isOverlayTarget,
+                            allowForegroundBring = true
+                        )
                     } finally {
-                        recycleNode(targetNode)
+                        recycleNode(liveAcceptButton)
+                    }
+                }
+
+                if (!clicked) {
+                    for (root in candidateWindows) {
+                        val targetNode = findAcceptNodeInBounds(root, liveCardBounds) ?: continue
+                        try {
+                            clicked = tryAcceptUsingTargetNode(
+                                targetNode = targetNode,
+                                liveCardBounds = liveCardBounds,
+                                candidateWindows = candidateWindows,
+                                targetPkg = targetPkg,
+                                screenWidthPx = screenWidthPx,
+                                screenHeightPx = screenHeightPx,
+                                isOverlayTarget = isOverlayTarget,
+                                allowForegroundBring = true
+                            )
+                            if (clicked) break
+                        } finally {
+                            recycleNode(targetNode)
+                        }
                     }
                 }
             } finally {
@@ -1691,11 +1930,12 @@ open class RapidoAccessibilityService : AccessibilityService() {
             // 2. Fall back to pre-delay retainedAcceptNode if fresh lookup did not succeed
             if (!clicked && retainedAcceptNode != null) {
                 try {
-                    val clickableTarget = findClickableParentWithinCard(retainedAcceptNode, cardBounds)
+                    val maxBtnHeight = maxButtonHeightPx()
+                    val clickableTarget = findClickableParentWithinCard(retainedAcceptNode, liveCardBounds)
                         ?: if (retainedAcceptNode.isClickable) {
                             val b = Rect()
                             retainedAcceptNode.getBoundsInScreen(b)
-                            if (b.height() <= 280 && (cardBounds.isEmpty || b.height() <= cardBounds.height() * 0.45f)) {
+                            if (b.height() <= maxBtnHeight && (liveCardBounds.isEmpty || b.height() <= liveCardBounds.height() * 0.45f)) {
                                 @Suppress("DEPRECATION")
                                 AccessibilityNodeInfo.obtain(retainedAcceptNode)
                             } else null
@@ -1710,7 +1950,7 @@ open class RapidoAccessibilityService : AccessibilityService() {
                             var stillPresent = false
                             try {
                                 for (postRoot in postClickWindows) {
-                                    val stillNode = findAcceptNodeInBounds(postRoot, cardBounds)
+                                    val stillNode = findAcceptNodeInBounds(postRoot, liveCardBounds)
                                     if (stillNode != null) {
                                         stillPresent = true
                                         recycleNode(stillNode)
@@ -1727,14 +1967,22 @@ open class RapidoAccessibilityService : AccessibilityService() {
                             }
                             if (stillPresent && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
                                 Log.w(TAG, "executeCardAcceptClick: retainedAcceptNode still on screen after 450ms. Dispatching coordinate tap on retainedAcceptNode.")
-                                FloatingOverlayService.setTemporarilyUntouchable(true)
-                                clicked = executeAutoAcceptGesture(retainedAcceptNode)
+                                clicked = try {
+                                    FloatingOverlayService.setTemporarilyUntouchable(true)
+                                    executeAutoAcceptGesture(retainedAcceptNode)
+                                } finally {
+                                    FloatingOverlayService.setTemporarilyUntouchable(false)
+                                }
                             }
                         }
                     }
                     if (!clicked && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                        FloatingOverlayService.setTemporarilyUntouchable(true)
-                        clicked = executeAutoAcceptGesture(retainedAcceptNode)
+                        clicked = try {
+                            FloatingOverlayService.setTemporarilyUntouchable(true)
+                            executeAutoAcceptGesture(retainedAcceptNode)
+                        } finally {
+                            FloatingOverlayService.setTemporarilyUntouchable(false)
+                        }
                     }
                     if (clickableTarget != null && clickableTarget !== retainedAcceptNode) {
                         recycleNode(clickableTarget)
@@ -1744,31 +1992,39 @@ open class RapidoAccessibilityService : AccessibilityService() {
                 }
             }
 
-            // 3. Fallback coordinate tap heuristic targeting bottom-right corner of card bounds
-            if (!clicked && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && !cardBounds.isEmpty) {
+            // 3. Fallback coordinate tap heuristic targeting bottom-right corner of live card bounds
+            if (!clicked && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && !liveCardBounds.isEmpty) {
                 val (screenWidth, screenHeight) = getScreenDimensionsPx()
 
                 // Target the right-most 15-20% and bottom 20% of the offer card
-                val rawTapX = cardBounds.right - (cardBounds.width() * 0.15f)
-                val rawTapY = cardBounds.bottom - (cardBounds.height() * 0.2f)
+                val rawTapX = liveCardBounds.right - (liveCardBounds.width() * 0.15f)
+                val rawTapY = liveCardBounds.bottom - (liveCardBounds.height() * 0.2f)
 
-                // Clamp strictly within card bounds and physical screen resolution
-                val tapX = rawTapX.coerceIn(cardBounds.left.toFloat(), (cardBounds.right - 1).toFloat())
+                // Clamp strictly within liveCardBounds and physical screen resolution
+                val tapX = rawTapX.coerceIn(liveCardBounds.left.toFloat(), (liveCardBounds.right - 1).toFloat())
                     .coerceIn(0f, screenWidth - 1f)
-                val tapY = rawTapY.coerceIn(cardBounds.top.toFloat(), (cardBounds.bottom - 1).toFloat())
+                val tapY = rawTapY.coerceIn(liveCardBounds.top.toFloat(), (liveCardBounds.bottom - 1).toFloat())
                     .coerceIn(0f, screenHeight - 1f)
 
-                bringTargetAppToForeground()
-                delay(250L)
-                FloatingOverlayService.setTemporarilyUntouchable(true)
-                clicked = dispatchTapAtCoordinates(tapX, tapY)
+                val screenRect = Rect(0, 0, screenWidth.toInt().coerceAtLeast(1), screenHeight.toInt().coerceAtLeast(1))
+                val cardOnScreen = Rect.intersects(liveCardBounds, screenRect)
+                if (!isOverlayTarget && (!hasVisibleTargetWindow || !cardOnScreen)) {
+                    bringTargetAppToForeground()
+                    delay(250L)
+                }
+                clicked = try {
+                    FloatingOverlayService.setTemporarilyUntouchable(true)
+                    dispatchTapAtCoordinates(tapX, tapY)
+                } finally {
+                    FloatingOverlayService.setTemporarilyUntouchable(false)
+                }
                 Log.i(TAG, "executeCardAcceptClick: coordinate fallback tap at ($tapX, $tapY) success=$clicked")
             }
 
             if (clicked) {
                 // Wait-for-Success State Machine: Verify screen transition before marking order as accepted
                 broadcastLog("Accept clicked. Verifying order confirmation with Rapido...")
-                val result = verifyAcceptanceTransition(offer, evaluation, cardBounds)
+                val result = verifyAcceptanceTransition(offer, evaluation, liveCardBounds)
 
                 when (result) {
                     AcceptanceState.CONFIRMED_ACCEPTED -> {
@@ -2343,16 +2599,17 @@ open class RapidoAccessibilityService : AccessibilityService() {
         lastCoordinateTapTime = now
 
         // Prevent Floating Overlay Tap Interception:
-        // Set FloatingOverlayService to temporarily untouchable so synthesized touch passes through to Rapido.
+        // Set FloatingOverlayService to temporarily untouchable whenever the overlay is active
+        // so synthesized touch passes through to Rapido even if bounds differ.
         val overlayBounds = FloatingOverlayService.getCurrentOverlayBoundsOnScreen()
-        val isOverOverlay = overlayBounds != null && overlayBounds.contains(x.toInt(), y.toInt())
+        val isOverlayActive = FloatingOverlayService.isServiceRunning || overlayBounds != null
         FloatingOverlayService.setTemporarilyUntouchable(true)
-        if (isOverOverlay) {
-            delay(50L)
+        if (isOverlayActive) {
+            delay(60L)
         }
 
         return try {
-            suspendCancellableCoroutine { continuation ->
+            val gestureResult = suspendCancellableCoroutine { continuation ->
                 continuation.invokeOnCancellation {
                     FloatingOverlayService.setTemporarilyUntouchable(false)
                 }
@@ -2360,7 +2617,7 @@ open class RapidoAccessibilityService : AccessibilityService() {
                     val clickPath = Path().apply {
                         moveTo(x, y)
                     }
-                    val stroke = GestureDescription.StrokeDescription(clickPath, 0L, 50L)
+                    val stroke = GestureDescription.StrokeDescription(clickPath, 0L, 90L)
                     val gesture = GestureDescription.Builder().addStroke(stroke).build()
 
                     val dispatched = dispatchGesture(gesture, object : AccessibilityService.GestureResultCallback() {
@@ -2394,11 +2651,12 @@ open class RapidoAccessibilityService : AccessibilityService() {
                     }
                 }
             }
-        } finally {
-            serviceScope.launch {
-                delay(200L)
-                FloatingOverlayService.setTemporarilyUntouchable(false)
+            if (gestureResult && isOverlayActive) {
+                delay(100L)
             }
+            gestureResult
+        } finally {
+            FloatingOverlayService.setTemporarilyUntouchable(false)
         }
     }
 
@@ -2444,16 +2702,17 @@ open class RapidoAccessibilityService : AccessibilityService() {
     /**
      * Finds a clickable parent node for [node] within [cardBounds], strictly rejecting any
      * parent container that is larger than standard button dimensions (e.g. height > cardBounds.height() * 0.45f,
-     * height > 280px, or area > 70% of the entire card area). This prevents accessibility clicks from climbing
+     * height > maxButtonHeightPx(), or area > 70% of the entire card area). This prevents accessibility clicks from climbing
      * onto the outer order card container (CardView / ConstraintLayout) which consumes the click without accepting.
      */
     fun findClickableParentWithinCard(node: AccessibilityNodeInfo, cardBounds: Rect): AccessibilityNodeInfo? {
         val nodeBounds = Rect()
         node.getBoundsInScreen(nodeBounds)
+        val maxBtnHeight = maxButtonHeightPx()
 
         fun isOversized(bounds: Rect): Boolean {
             if (bounds.isEmpty) return false
-            if (bounds.height() > 280) return true
+            if (bounds.height() > maxBtnHeight) return true
             if (!cardBounds.isEmpty) {
                 if (bounds.height() > cardBounds.height() * 0.45f) return true
                 val cardArea = cardBounds.width().toLong() * cardBounds.height()
@@ -2503,9 +2762,10 @@ open class RapidoAccessibilityService : AccessibilityService() {
     }
 
     fun findClickableParentOrSelf(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        val maxBtnHeight = maxButtonHeightPx()
         val nodeBounds = Rect()
         node.getBoundsInScreen(nodeBounds)
-        if (node.isClickable && node.isEnabled && (nodeBounds.isEmpty || nodeBounds.height() <= 280)) {
+        if (node.isClickable && node.isEnabled && (nodeBounds.isEmpty || nodeBounds.height() <= maxBtnHeight)) {
             @Suppress("DEPRECATION")
             return AccessibilityNodeInfo.obtain(node)
         }
@@ -2517,8 +2777,8 @@ open class RapidoAccessibilityService : AccessibilityService() {
         while (current != null && depth < maxDepth) {
             val parentBounds = Rect()
             current.getBoundsInScreen(parentBounds)
-            if (!parentBounds.isEmpty && parentBounds.height() > 280) {
-                // Reject climbing onto outer screen or card containers (>280px height)
+            if (!parentBounds.isEmpty && parentBounds.height() > maxBtnHeight) {
+                // Reject climbing onto outer screen or card containers
                 recycleNode(current)
                 break
             }

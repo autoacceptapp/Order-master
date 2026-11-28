@@ -830,15 +830,43 @@ object AppSettings {
                     }
                 }
             }
+
+            // Re-attach user config snapshot listener whenever LicenseManager resolves an in-place document ID
+            appScope.launch {
+                LicenseManager.resolvedUserDocIdFlow.collect { resolvedDocId ->
+                    val targetDocId = resolvedDocId?.trim()?.takeIf { it.isNotBlank() } ?: return@collect
+                    val currentAuth = _userAuthState.value
+                    val authUid = currentAuth.uid
+                    if (currentAuth.isLoggedIn && !authUid.isNullOrBlank()) {
+                        val shouldSwitch = synchronized(listenerLock) {
+                            activeListeningUid != targetDocId
+                        }
+                        if (shouldSwitch) {
+                            startUserConfigSnapshotListener(appCtx, targetDocId, authUid)
+                        }
+                    }
+                }
+            }
         }
+    }
+
+    @VisibleForTesting
+    internal fun resolveTargetUserDocId(authUid: String, resolvedDocId: String?): String {
+        return resolvedDocId?.trim()?.takeIf { it.isNotBlank() } ?: authUid.trim()
     }
 
     /**
      * Attaches a real-time Firestore `addSnapshotListener` on `users/{uid}` via Dispatchers.IO.
+     * Supports in-place replaced user document IDs via `LicenseManager.getResolvedUserDocId()` and
+     * `.whereEqualTo("firebaseUid", authUid)` fallback.
      * Strictly READ-ONLY: client reads rules from Firestore into RAM StateFlows and never writes back.
      */
-    private fun startUserConfigSnapshotListener(context: Context, uid: String) {
-        if (uid.isBlank()) {
+    private fun startUserConfigSnapshotListener(
+        context: Context,
+        uid: String,
+        authUid: String = uid
+    ) {
+        if (uid.isBlank() || authUid.isBlank()) {
             stopUserConfigSnapshotListener()
             resetBusinessStateToRestrictedDefaults(context)
             return
@@ -878,24 +906,41 @@ object AppSettings {
                         applySnapshotDataToRam(context, snapshot)
                     } else if (fallbackChecked.compareAndSet(false, true)) {
                         appScope.launch(Dispatchers.IO) {
-                            val fallbackDoc = try {
+                            val knownResolvedId = LicenseManager.getResolvedUserDocId()
+                                ?.takeIf { it.isNotBlank() && it != uid }
+                            val fallbackDoc = if (knownResolvedId != null) {
+                                try {
+                                    db.collection(COLL_USERS)
+                                        .document(knownResolvedId)
+                                        .get()
+                                        .await()
+                                        ?.takeIf { it.exists() }
+                                } catch (e: Exception) {
+                                    Log.w(TAG, "AppSettings resolvedUserDocId lookup failed: ${e.message}")
+                                    null
+                                }
+                            } else {
+                                null
+                            } ?: try {
                                 db.collection(COLL_USERS)
-                                    .whereEqualTo("uid", uid)
+                                    .whereEqualTo("firebaseUid", authUid)
                                     .limit(1)
                                     .get()
                                     .await()
                                     ?.documents
                                     ?.firstOrNull()
                             } catch (e: Exception) {
-                                Log.w(TAG, "AppSettings uid fallback query failed: ${e.message}")
+                                Log.w(TAG, "AppSettings firebaseUid fallback query failed: ${e.message}")
                                 null
                             }
 
                             if (fallbackDoc != null && fallbackDoc.exists() && fallbackDoc.id != uid) {
-                                Log.i(TAG, "AppSettings resolved user config ${fallbackDoc.id} via uid fallback")
+                                val resolvedId = fallbackDoc.id
+                                LicenseManager.updateResolvedUserDocId(resolvedId)
+                                Log.i(TAG, "AppSettings resolved user config $resolvedId via firebaseUid fallback")
                                 val fbReg = fallbackDoc.reference.addSnapshotListener(firestoreExecutor) { fbSnap, fbErr ->
                                     if (fbErr != null) {
-                                        Log.w(TAG, "Fallback Firestore snapshot error on users/${fallbackDoc.id}: ${fbErr.message}")
+                                        Log.w(TAG, "Fallback Firestore snapshot error on users/$resolvedId: ${fbErr.message}")
                                         return@addSnapshotListener
                                     }
                                     if (fbSnap != null && fbSnap.exists()) {
@@ -906,9 +951,10 @@ object AppSettings {
                                     }
                                 }
                                 synchronized(listenerLock) {
-                                    if (activeListeningUid == uid) {
+                                    if (activeListeningUid == uid || activeListeningUid == resolvedId) {
                                         userConfigListener?.remove()
                                         userConfigListener = fbReg
+                                        activeListeningUid = resolvedId
                                     } else {
                                         fbReg.remove()
                                     }

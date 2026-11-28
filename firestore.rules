@@ -62,6 +62,16 @@ service cloud.firestore {
       allow write: if isAdmin();
     }
 
+    // Helper: Validates ownership of users/{userId} directly or via resolved firebaseUid
+    function isUserDocOwner(userId) {
+      let userPath = /databases/$(database)/documents/users/$(userId);
+      return request.auth.uid == userId || (
+        exists(userPath) &&
+        'firebaseUid' in get(userPath).data &&
+        get(userPath).data.firebaseUid == request.auth.uid
+      );
+    }
+
     // Users Collection: Strictly READ-ONLY for authenticated clients at users/{uid}
     // Enforces request.auth.uid == userId with firebaseUid fallback matching order-master-admin.
     // Direct client writes are strictly blocked; writes are admin-only.
@@ -74,13 +84,13 @@ service cloud.firestore {
 
       // Direct User Messages Subcollection (Broadcast / Rejection notices)
       match /messages/{messageId} {
-        allow read, delete: if isAdmin() || (isAuthenticated() && request.auth.uid == userId);
+        allow read, delete: if isAdmin() || (isAuthenticated() && isUserDocOwner(userId));
         allow create, update: if isAdmin();
       }
 
       // Referral Audit Records (read-only for owner, written exclusively by Admin transactions)
       match /referrals/{refereeUid} {
-        allow read: if isAdmin() || (isAuthenticated() && request.auth.uid == userId);
+        allow read: if isAdmin() || (isAuthenticated() && isUserDocOwner(userId));
         allow write: if isAdmin();
       }
 
@@ -130,7 +140,6 @@ service cloud.firestore {
       let noNestedOrPrivilegedFields = !('payload' in data) &&
                                        !('data' in data) &&
                                        !('firebaseUid' in data) &&
-                                       !('legacyCustomUserId' in data) &&
                                        !('userId' in data) &&
                                        !('email' in data) &&
                                        !('hardwareId' in data) &&

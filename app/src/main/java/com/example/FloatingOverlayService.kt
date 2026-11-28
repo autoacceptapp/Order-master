@@ -134,39 +134,38 @@ class FloatingOverlayService : Service() {
         @Volatile
         private var activeInstance: FloatingOverlayService? = null
 
+        private const val UNTOUCHABLE_SAFETY_TIMEOUT_MS = 2000L
+
         @Volatile
         private var isTemporarilyUntouchable: Boolean = false
 
+        private val untouchableSafetyResetRunnable = Runnable {
+            if (isTemporarilyUntouchable) {
+                Log.w(TAG, "Auto-resetting stuck FLAG_NOT_TOUCHABLE after ${UNTOUCHABLE_SAFETY_TIMEOUT_MS}ms safety timeout")
+                setTemporarilyUntouchable(false)
+            }
+        }
+
         fun isTemporarilyUntouchable(): Boolean = isTemporarilyUntouchable
 
-        /**
-         * Sets whether the floating overlay window is temporarily untouchable.
-         * When untouchable is true, FLAG_NOT_TOUCHABLE is added to windowLayoutParams so that
-         * synthesized coordinate taps (dispatchGesture) pass straight through to underlying
-         * Rapido buttons without triggering the overlay's touch listener (which would otherwise
-         * toggle AUTO -> VOICE mode).
-         */
-        fun setTemporarilyUntouchable(untouchable: Boolean) {
-            isTemporarilyUntouchable = untouchable
-            val instance = activeInstance ?: return
-            if (!isServiceRunning) return
-
+        private fun applyTouchabilityToInstance(instance: FloatingOverlayService) {
             val updateAction = Runnable {
                 try {
+                    val targetUntouchable = isTemporarilyUntouchable
                     val root = instance.overlayRoot ?: return@Runnable
                     val params = instance.windowLayoutParams ?: return@Runnable
                     val wasUntouchable = (params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE) != 0
-                    if (untouchable == wasUntouchable) return@Runnable
+                    if (targetUntouchable == wasUntouchable) return@Runnable
 
-                    if (untouchable) {
+                    if (targetUntouchable) {
                         params.flags = params.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
                     } else {
                         params.flags = params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
                     }
                     instance.safeUpdateViewLayout(root, params)
-                    Log.d(TAG, "Floating overlay setTemporarilyUntouchable=$untouchable (flags=${params.flags})")
+                    Log.d(TAG, "Floating overlay setTemporarilyUntouchable=$targetUntouchable (flags=${params.flags})")
                 } catch (e: Throwable) {
-                    Log.w(TAG, "Failed to update overlay touchable state ($untouchable): ${e.message}")
+                    Log.w(TAG, "Failed to update overlay touchable state ($isTemporarilyUntouchable): ${e.message}")
                 }
             }
 
@@ -175,6 +174,24 @@ class FloatingOverlayService : Service() {
             } else {
                 instance.mainHandler.post(updateAction)
             }
+        }
+
+        /**
+         * Sets whether the floating overlay window is temporarily untouchable.
+         * When untouchable is true, FLAG_NOT_TOUCHABLE is added to windowLayoutParams so that
+         * synthesized coordinate taps (dispatchGesture) pass straight through to underlying
+         * Rapido buttons without triggering the overlay's touch listener.
+         * Includes an automatic 2000ms safety reset timer so FLAG_NOT_TOUCHABLE can never remain stuck.
+         */
+        fun setTemporarilyUntouchable(untouchable: Boolean) {
+            isTemporarilyUntouchable = untouchable
+            val instance = activeInstance ?: return
+            instance.mainHandler.removeCallbacks(untouchableSafetyResetRunnable)
+            if (untouchable) {
+                instance.mainHandler.postDelayed(untouchableSafetyResetRunnable, UNTOUCHABLE_SAFETY_TIMEOUT_MS)
+            }
+            if (!isServiceRunning) return
+            applyTouchabilityToInstance(instance)
         }
 
         /**
@@ -204,6 +221,7 @@ class FloatingOverlayService : Service() {
 
         @VisibleForTesting
         internal fun setActiveInstanceForTesting(service: FloatingOverlayService?) {
+            activeInstance?.mainHandler?.removeCallbacks(untouchableSafetyResetRunnable)
             activeInstance = service
             isServiceRunning = (service != null)
             isTemporarilyUntouchable = false
@@ -352,7 +370,9 @@ class FloatingOverlayService : Service() {
     override fun onCreate() {
         super.onCreate()
         isServiceRunning = true
+        isTemporarilyUntouchable = false
         activeInstance = this
+        mainHandler.removeCallbacks(untouchableSafetyResetRunnable)
         windowManager = getSystemService(Context.WINDOW_SERVICE) as? WindowManager
         createNotificationChannel()
         startAsForeground()
@@ -417,6 +437,7 @@ class FloatingOverlayService : Service() {
         }
 
         ensureOverlayAttached()
+        setTemporarilyUntouchable(false)
         return START_STICKY
     }
 
@@ -538,6 +559,13 @@ class FloatingOverlayService : Service() {
 
             when (event.action) {
                 MotionEvent.ACTION_DOWN -> {
+                    if (!isTemporarilyUntouchable &&
+                        (params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE) != 0
+                    ) {
+                        params.flags = params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+                        safeUpdateViewLayout(root, params)
+                    }
+                    longPressRunnable?.let { mainHandler.removeCallbacks(it) }
                     initialX = params.x
                     initialY = params.y
                     initialTouchX = event.rawX
@@ -821,6 +849,10 @@ class FloatingOverlayService : Service() {
      */
     internal fun safeUpdateViewLayout(view: View?, params: WindowManager.LayoutParams?) {
         if (view == null || params == null) return
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { safeUpdateViewLayout(view, params) }
+            return
+        }
         if (!isViewAttached || !view.isAttachedToWindow || view.windowToken == null) {
             Log.d(TAG, "safeUpdateViewLayout: view not attached or windowToken is null (isViewAttached=$isViewAttached, isAttachedToWindow=${view.isAttachedToWindow}, windowToken=${view.windowToken}). Skipping update.")
             return
@@ -848,6 +880,10 @@ class FloatingOverlayService : Service() {
         val root = overlayRoot ?: return
         val params = windowLayoutParams ?: return
         val wm = windowManager ?: return
+
+        if (!isTemporarilyUntouchable) {
+            params.flags = params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+        }
 
         if (!isViewAttached && !root.isAttachedToWindow) {
             try {

@@ -17,7 +17,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.tasks.await
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -62,6 +64,7 @@ object InAppMessageManager {
     private var globalListener: ListenerRegistration? = null
     private var userMessageListener: ListenerRegistration? = null
     private var activeMessageUid: String? = null
+    private var activeAuthUid: String? = null
     private val listenerLock = Any()
 
     // Cache of dismissed message IDs
@@ -99,6 +102,23 @@ object InAppMessageManager {
         return !normalizedCurrent.isNullOrEmpty() && normalizedTarget == normalizedCurrent
     }
 
+    @VisibleForTesting
+    internal fun resolveUserMessageDocId(authUid: String, resolvedUserDocId: String?): String {
+        return resolvedUserDocId?.trim()?.takeIf { it.isNotBlank() } ?: authUid.trim()
+    }
+
+    @VisibleForTesting
+    internal fun isMessageAllowedForUserOrResolvedDoc(
+        targetUid: String?,
+        currentUid: String?,
+        resolvedUserDocId: String? = null
+    ): Boolean {
+        if (isGlobalMessageAllowedForUser(targetUid, currentUid)) return true
+        val normalizedTarget = targetUid?.trim() ?: return false
+        val normalizedResolved = resolvedUserDocId?.trim()
+        return !normalizedResolved.isNullOrEmpty() && normalizedTarget == normalizedResolved
+    }
+
     /**
      * Parses, recipient-filters, and enqueues a document from `global_messages`.
      * Returns `true` if the message was accepted and enqueued, or `false` if silently dropped,
@@ -117,7 +137,7 @@ object InAppMessageManager {
         val cleanMessage = message?.trim().orEmpty()
         if (cleanId.isEmpty() || cleanMessage.isEmpty()) return false
 
-        if (!isGlobalMessageAllowedForUser(targetUid, currentUid)) {
+        if (!isMessageAllowedForUserOrResolvedDoc(targetUid, currentUid, LicenseManager.getResolvedUserDocId())) {
             Log.d(TAG, "Silently dropped global_messages doc $cleanId addressed to another user.")
             return false
         }
@@ -143,14 +163,15 @@ object InAppMessageManager {
         message: String?,
         targetUid: String?,
         timestamp: Long,
-        currentUid: String
+        currentUid: String,
+        resolvedUserDocId: String? = null
     ): Boolean {
         val cleanId = id.trim()
         val cleanMessage = message?.trim().orEmpty()
         val cleanCurrentUid = currentUid.trim()
         if (cleanId.isEmpty() || cleanMessage.isEmpty() || cleanCurrentUid.isEmpty()) return false
 
-        if (!isGlobalMessageAllowedForUser(targetUid, cleanCurrentUid)) {
+        if (!isMessageAllowedForUserOrResolvedDoc(targetUid, cleanCurrentUid, resolvedUserDocId)) {
             Log.d(TAG, "Silently dropped user message doc $cleanId with mismatched targetUid.")
             return false
         }
@@ -176,9 +197,14 @@ object InAppMessageManager {
         if (isInitialized.compareAndSet(false, true)) {
             loadDismissedIds(ctx)
 
-            // Observe auth state strictly so Firestore listeners only attach after sign-in
+            // Observe auth state and resolvedUserDocId strictly so Firestore listeners track in-place doc replacements
             scope.launch {
-                GoogleAuthManager.userAuthState.collect { authState ->
+                combine(
+                    GoogleAuthManager.userAuthState,
+                    LicenseManager.resolvedUserDocIdFlow
+                ) { authState, resolvedDocId ->
+                    authState to resolvedDocId
+                }.collect { (authState, resolvedDocId) ->
                     val uid = authState.uid ?: try {
                         if (isFirebaseReady(ctx)) {
                             FirebaseAuth.getInstance().currentUser?.uid
@@ -190,7 +216,11 @@ object InAppMessageManager {
 
                     if (authState.isLoggedIn && !uid.isNullOrBlank() && isFirebaseReady(ctx)) {
                         startGlobalMessageListener(ctx, uid)
-                        startUserMessageListener(ctx, uid)
+                        val targetDocId = resolveUserMessageDocId(
+                            authUid = uid,
+                            resolvedUserDocId = resolvedDocId ?: LicenseManager.getResolvedUserDocId()
+                        )
+                        startUserMessageListener(ctx, targetDocId, uid)
                     } else {
                         stopGlobalMessageListener()
                         stopUserMessageListener()
@@ -338,7 +368,7 @@ object InAppMessageManager {
                             FirebaseAuth.getInstance().currentUser?.uid
                         } catch (_: Exception) {
                             null
-                        } ?: activeMessageUid ?: initialUid
+                        } ?: activeAuthUid ?: initialUid
 
                         snapshot?.documents?.forEach { doc ->
                             val timestamp = doc.getTimestamp("timestamp")?.toDate()?.time
@@ -361,25 +391,56 @@ object InAppMessageManager {
     }
 
     /**
-     * Real-time listener for targeted messages: `users/{uid}/messages`
+     * Real-time listener for targeted messages: `users/{targetDocId}/messages`
+     * Supports in-place replaced user document IDs while keeping [authUid] as canonical identity.
      */
-    private fun startUserMessageListener(context: Context, uid: String) {
-        if (!isFirebaseReady(context) || uid.isBlank()) return
+    private fun startUserMessageListener(
+        context: Context,
+        targetDocId: String,
+        authUid: String = targetDocId
+    ) {
+        if (!isFirebaseReady(context) || targetDocId.isBlank() || authUid.isBlank()) return
 
         synchronized(listenerLock) {
-            if (activeMessageUid == uid && userMessageListener != null) return
+            if (activeMessageUid == targetDocId && activeAuthUid == authUid && userMessageListener != null) return
             try {
                 val db = FirebaseFirestore.getInstance()
                 userMessageListener?.remove()
-                activeMessageUid = uid
+                activeMessageUid = targetDocId
+                activeAuthUid = authUid
+                val fallbackChecked = AtomicBoolean(false)
                 userMessageListener = db.collection(COLL_USERS)
-                    .document(uid)
+                    .document(targetDocId)
                     .collection(COLL_USER_MESSAGES)
                     .orderBy("timestamp", Query.Direction.DESCENDING)
                     .limit(10)
                     .addSnapshotListener { snapshot, error ->
                         if (error != null) {
-                            Log.w(TAG, "User messages listener error: ${error.message}")
+                            Log.w(TAG, "User messages listener error on users/$targetDocId: ${error.message}")
+                            if (targetDocId == authUid && fallbackChecked.compareAndSet(false, true)) {
+                                scope.launch {
+                                    val resolved = LicenseManager.getResolvedUserDocId()
+                                        ?.takeIf { it.isNotBlank() && it != authUid }
+                                        ?: try {
+                                            db.collection(COLL_USERS)
+                                                .whereEqualTo("firebaseUid", authUid)
+                                                .limit(1)
+                                                .get()
+                                                .await()
+                                                ?.documents
+                                                ?.firstOrNull()
+                                                ?.id
+                                                ?.takeIf { it.isNotBlank() && it != authUid }
+                                        } catch (e: Exception) {
+                                            Log.w(TAG, "User messages firebaseUid fallback query failed: ${e.message}")
+                                            null
+                                        }
+                                    if (!resolved.isNullOrBlank() && activeAuthUid == authUid) {
+                                        LicenseManager.updateResolvedUserDocId(resolved)
+                                        startUserMessageListener(context, resolved, authUid)
+                                    }
+                                }
+                            }
                             return@addSnapshotListener
                         }
 
@@ -393,7 +454,8 @@ object InAppMessageManager {
                                 message = doc.getString("message"),
                                 targetUid = doc.getString("targetUid"),
                                 timestamp = timestamp,
-                                currentUid = uid
+                                currentUid = authUid,
+                                resolvedUserDocId = targetDocId
                             )
                         }
                     }
@@ -415,6 +477,7 @@ object InAppMessageManager {
             userMessageListener?.remove()
             userMessageListener = null
             activeMessageUid = null
+            activeAuthUid = null
         }
     }
 

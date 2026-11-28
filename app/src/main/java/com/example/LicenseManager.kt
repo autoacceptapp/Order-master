@@ -681,6 +681,40 @@ object LicenseManager {
     private var userDocListener: ListenerRegistration? = null
     private var currentUserKey: String? = null
     private var activeUserDocUid: String? = null
+
+    @Volatile
+    private var resolvedUserDocId: String? = null
+    private val _resolvedUserDocIdFlow = MutableStateFlow<String?>(null)
+    val resolvedUserDocIdFlow: StateFlow<String?> = _resolvedUserDocIdFlow.asStateFlow()
+
+    fun getResolvedUserDocId(): String? {
+        val resolved = resolvedUserDocId?.takeIf { it.isNotBlank() }
+        if (resolved != null) return resolved
+        return try {
+            val ctx = appContext
+            if (ctx == null || FirebaseApp.getApps(ctx).isNotEmpty()) {
+                FirebaseAuth.getInstance().currentUser?.uid?.takeIf { it.isNotBlank() }
+            } else {
+                null
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    internal fun updateResolvedUserDocId(docId: String?) {
+        val cleanId = docId?.trim()?.takeIf { it.isNotBlank() }
+        resolvedUserDocId = cleanId
+        if (_resolvedUserDocIdFlow.value != cleanId) {
+            _resolvedUserDocIdFlow.value = cleanId
+        }
+    }
+
+    @VisibleForTesting
+    internal fun setResolvedUserDocIdForTesting(docId: String?) {
+        updateResolvedUserDocId(docId)
+    }
+
     private val authLock = Any()
     private val syncMutex = Mutex()
     private val actionDispatchMutex = Mutex()
@@ -1149,6 +1183,7 @@ object LicenseManager {
         serverTrialExpiry = 0L
         if (!preserveTrialUsed) {
             serverTrialUsed = false
+            updateResolvedUserDocId(null)
         }
         docInitAttempted.set(false)
         lastActionCompletedAtMs = 0L
@@ -1848,6 +1883,7 @@ object LicenseManager {
             userDocListener?.remove()
             userDocListener = null
             activeUserDocUid = null
+            updateResolvedUserDocId(null)
             GlobalAdminManager.detachGlobalServiceListener()
             try {
                 mainHandler.removeCallbacks(periodicTimestampCrossCheckRunnable)
@@ -2531,9 +2567,9 @@ object LicenseManager {
     }
 
     /**
-     * Synchronizes device binding fields (`linkedHardwareId`, `firebaseUid`, `userEmail`) on the
+     * Synchronizes device binding fields (`linkedHardwareId`, `uid`, `userEmail`) on the
      * canonical `users/{uid}` document via `UPDATE_PROFILE` when needed.
-     * Cross-user/legacy migration (`legacyCustomUserId` / `linkedHardwareId` matching) is executed
+     * In-place user document linking (`linkedHardwareId` / `userEmail` matching) is executed
      * strictly server-side inside `INIT_PROFILE` so clients never query other user documents.
      */
     /**
@@ -2620,7 +2656,10 @@ object LicenseManager {
         val customUserId = currentUser.uid
 
         synchronized(authLock) {
-            if (userDocListener != null && activeUserDocUid == customUserId) {
+            if (userDocListener != null &&
+                (activeUserDocUid == customUserId ||
+                    (!resolvedUserDocId.isNullOrBlank() && activeUserDocUid == resolvedUserDocId))
+            ) {
                 return
             }
             userDocListener?.remove()
@@ -2634,6 +2673,7 @@ object LicenseManager {
             val fallbackQueryAttempted = AtomicBoolean(false)
 
             fun handleExistingUserSnapshot(snapshot: DocumentSnapshot) {
+                updateResolvedUserDocId(snapshot.id)
                 val parsed = parseUserProfileSnapshotMap(snapshot.data)
                 updateLastActionCooldownFromServerTimestamp(parsed.lastActionTimeMs)
 
@@ -2781,6 +2821,12 @@ object LicenseManager {
 
                             if (actionResult.isSuccess) {
                                 val actionDoc = actionResult.getOrNull()
+                                val resolvedDocId = actionDoc?.getString("resolvedUserId")
+                                    ?.trim()
+                                    ?.takeIf { it.isNotBlank() }
+                                    ?: customUserId
+                                updateResolvedUserDocId(resolvedDocId)
+
                                 val hasPointsInActionDoc = actionDoc?.contains("pointsBalance") == true
                                 val parsedPoints = if (hasPointsInActionDoc) {
                                     (actionDoc?.get("pointsBalance") as? Number)?.toInt()
@@ -2804,10 +2850,45 @@ object LicenseManager {
                                     serverTrialExpiryMs = serverTrialExpiryMs,
                                     trialUsedInActionDoc = trialUsedInActionDoc
                                 )
+
+                                if (resolvedDocId != customUserId) {
+                                    val shouldSwitch = synchronized(authLock) {
+                                        activeUserDocUid == customUserId
+                                    }
+                                    if (shouldSwitch) {
+                                        Log.i(TAG, "INIT_PROFILE resolved in-place user document users/$resolvedDocId; switching listener.")
+                                        val resolvedReg = db.collection(COLL_USERS)
+                                            .document(resolvedDocId)
+                                            .addSnapshotListener { resolvedSnap, resolvedErr ->
+                                                if (resolvedErr != null) {
+                                                    Log.w(TAG, "Resolved user snapshot listener error on users/$resolvedDocId: ${resolvedErr.message}")
+                                                    hasLoadedLicensing = true
+                                                    refreshAccessStatus()
+                                                    return@addSnapshotListener
+                                                }
+                                                if (resolvedSnap != null && resolvedSnap.exists()) {
+                                                    handleExistingUserSnapshot(resolvedSnap)
+                                                } else {
+                                                    hasLoadedLicensing = true
+                                                    refreshAccessStatus()
+                                                }
+                                            }
+                                        synchronized(authLock) {
+                                            if (activeUserDocUid == customUserId || activeUserDocUid == resolvedDocId) {
+                                                userDocListener?.remove()
+                                                userDocListener = resolvedReg
+                                                activeUserDocUid = resolvedDocId
+                                            } else {
+                                                resolvedReg.remove()
+                                            }
+                                        }
+                                    }
+                                }
+
                                 if (!legacyCustomId.isNullOrBlank()) {
                                     DeviceUtils.clearSavedCustomUserId(context)
                                 }
-                                Log.i(TAG, "INIT_PROFILE successfully completed via Action Queue for $customUserId")
+                                Log.i(TAG, "INIT_PROFILE successfully completed via Action Queue for $customUserId (doc=$resolvedDocId)")
                             } else {
                                 Log.w(TAG, "INIT_PROFILE action failed: ${actionResult.exceptionOrNull()?.message}")
                                 docInitAttempted.set(false)
@@ -2842,7 +2923,7 @@ object LicenseManager {
                         scope.launch {
                             val fallbackDoc = try {
                                 db.collection(COLL_USERS)
-                                    .whereEqualTo("uid", customUserId)
+                                    .whereEqualTo("firebaseUid", customUserId)
                                     .limit(1)
                                     .get()
                                     .await()
@@ -2854,7 +2935,9 @@ object LicenseManager {
                             }
 
                             if (fallbackDoc != null && fallbackDoc.exists() && fallbackDoc.id != customUserId) {
-                                Log.i(TAG, "Resolved legacy user document ${fallbackDoc.id} via firebaseUid fallback for $customUserId")
+                                val resolvedId = fallbackDoc.id
+                                updateResolvedUserDocId(resolvedId)
+                                Log.i(TAG, "Resolved in-place user document $resolvedId via firebaseUid fallback for $customUserId")
                                 val fallbackReg = fallbackDoc.reference.addSnapshotListener { fbSnap, fbErr ->
                                     if (fbErr != null) {
                                         Log.w(TAG, "Fallback user snapshot listener error: ${fbErr.message}")
@@ -2869,9 +2952,10 @@ object LicenseManager {
                                     }
                                 }
                                 synchronized(authLock) {
-                                    if (activeUserDocUid == customUserId) {
+                                    if (activeUserDocUid == customUserId || activeUserDocUid == resolvedId) {
                                         userDocListener?.remove()
                                         userDocListener = fallbackReg
+                                        activeUserDocUid = resolvedId
                                     } else {
                                         fallbackReg.remove()
                                     }
@@ -4026,6 +4110,12 @@ object LicenseManager {
         context: Context,
         actionData: Map<String, Any?>?
     ) {
+        val resolvedDocId = (actionData?.get("resolvedUserId") as? String)
+            ?.trim()
+            ?.takeIf { it.isNotBlank() }
+        if (resolvedDocId != null) {
+            updateResolvedUserDocId(resolvedDocId)
+        }
         val hasPointsInActionDoc = actionData != null && actionData.containsKey("pointsBalance")
         val parsedPoints = if (hasPointsInActionDoc) {
             (actionData?.get("pointsBalance") as? Number)?.toInt()

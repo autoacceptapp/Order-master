@@ -4,7 +4,9 @@ import android.content.Context
 import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.view.WindowManager
+import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import android.widget.FrameLayout
 import androidx.test.core.app.ApplicationProvider
 import com.google.firebase.Timestamp
@@ -1245,6 +1247,444 @@ class AuditRegressionTest {
         assertEquals(0, ready.nextIncompleteStep)
         assertTrue(ready.step1PermissionDone && ready.step2FilterDone && ready.step3StartDone)
     }
+
+    @Test
+    fun `TYPE_WINDOWS_CHANGED is allowed for null android systemui and deep content nodes pass isPotentialOfferEvent`() {
+        val service = org.robolectric.Robolectric.buildService(RapidoAccessibilityService::class.java)
+            .create()
+            .get()
+        val targetPkg = RapidoAccessibilityService.TARGET_PACKAGE
+
+        try {
+            // TYPE_WINDOWS_CHANGED must NOT be dropped for null, empty, "android", or "com.android.systemui"
+            assertTrue(service.shouldAllowEventPackage(AccessibilityEvent.TYPE_WINDOWS_CHANGED, null, targetPkg))
+            assertTrue(service.shouldAllowEventPackage(AccessibilityEvent.TYPE_WINDOWS_CHANGED, "", targetPkg))
+            assertTrue(service.shouldAllowEventPackage(AccessibilityEvent.TYPE_WINDOWS_CHANGED, "android", targetPkg))
+            assertTrue(service.shouldAllowEventPackage(AccessibilityEvent.TYPE_WINDOWS_CHANGED, "com.android.systemui", targetPkg))
+            assertTrue(service.shouldAllowEventPackage(AccessibilityEvent.TYPE_WINDOWS_CHANGED, targetPkg, targetPkg))
+            // Own app package is always rejected
+            assertFalse(service.shouldAllowEventPackage(AccessibilityEvent.TYPE_WINDOWS_CHANGED, context.packageName, targetPkg))
+
+            // Regular content events still require targetPkg
+            assertFalse(service.shouldAllowEventPackage(AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED, null, targetPkg))
+            assertFalse(service.shouldAllowEventPackage(AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED, "android", targetPkg))
+            assertFalse(service.shouldAllowEventPackage(AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED, "com.android.systemui", targetPkg))
+            assertTrue(service.shouldAllowEventPackage(AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED, targetPkg, targetPkg))
+
+            // 1. TYPE_WINDOWS_CHANGED passes isPotentialOfferEvent immediately
+            @Suppress("DEPRECATION")
+            val windowsChangedEvent = AccessibilityEvent.obtain(AccessibilityEvent.TYPE_WINDOWS_CHANGED)
+            assertTrue(
+                "TYPE_WINDOWS_CHANGED must pass isPotentialOfferEvent",
+                service.isPotentialOfferEvent(windowsChangedEvent)
+            )
+
+            // 2. Deep node (depth = 5) under TYPE_WINDOW_CONTENT_CHANGED passes isPotentialOfferEvent
+            @Suppress("DEPRECATION")
+            val root = AccessibilityNodeInfo.obtain()
+            var current = root
+            for (depth in 1..4) {
+                @Suppress("DEPRECATION")
+                val next = AccessibilityNodeInfo.obtain()
+                org.robolectric.Shadows.shadowOf(current).addChild(next)
+                current = next
+            }
+            @Suppress("DEPRECATION")
+            val deepAccept = AccessibilityNodeInfo.obtain().apply {
+                text = "Accept"
+                isClickable = true
+                isEnabled = true
+            }
+            org.robolectric.Shadows.shadowOf(current).addChild(deepAccept)
+
+            @Suppress("DEPRECATION")
+            val deepContentEvent = AccessibilityEvent.obtain(AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED).apply {
+                packageName = targetPkg
+            }
+            val deepSourceService = object : RapidoAccessibilityService() {
+                override fun getEventSourceNode(event: AccessibilityEvent): AccessibilityNodeInfo? = root
+            }
+            assertTrue(
+                "Accept node nested 5 levels deep must pass bounded BFS in isPotentialOfferEvent",
+                deepSourceService.isPotentialOfferEvent(deepContentEvent)
+            )
+
+            // 3. Content event from floating overlay (AccessibilityWindowInfo.TYPE_SYSTEM) passes isPotentialOfferEvent
+            @Suppress("DEPRECATION")
+            val overlayNode = AccessibilityNodeInfo.obtain()
+            val overlaySourceService = object : RapidoAccessibilityService() {
+                override fun getEventSourceNode(event: AccessibilityEvent): AccessibilityNodeInfo? = overlayNode
+                override fun isApplicationOverlayWindow(node: AccessibilityNodeInfo?): Boolean = node === overlayNode
+            }
+
+            @Suppress("DEPRECATION")
+            val overlayContentEvent = AccessibilityEvent.obtain(AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED).apply {
+                packageName = targetPkg
+            }
+            assertTrue(
+                "Content change inside floating overlay (TYPE_SYSTEM) window must pass isPotentialOfferEvent",
+                overlaySourceService.isPotentialOfferEvent(overlayContentEvent)
+            )
+        } finally {
+            service.onDestroy()
+        }
+    }
+
+    @Test
+    fun `onAccessibilityEvent processes Rapido floating overlay window when TYPE_WINDOWS_CHANGED has systemui package`() {
+        val service = org.robolectric.Robolectric.buildService(RapidoAccessibilityService::class.java)
+            .create()
+            .get()
+        RapidoAccessibilityService.clearProcessedOffersForTesting(service)
+
+        LicenseManager.saveAuthoritativeLicensingCache(
+            context = context,
+            passTier = PassTier.DAILY,
+            passExpiry = System.currentTimeMillis() + 86_400_000L,
+            trialClaimed = 0L,
+            trialExpiry = 0L,
+            trialUsed = true
+        )
+        LicenseManager.refreshAccessStatus(context)
+        AppSettings.setAutoAcceptEnabled(context, true)
+        AppSettings.setAutoClickEnabled(context, true)
+
+        // Build a Rapido floating overlay card window over another foreground app
+        @Suppress("DEPRECATION")
+        val overlayRoot = AccessibilityNodeInfo.obtain().apply {
+            packageName = RapidoAccessibilityService.TARGET_PACKAGE
+            className = "android.widget.FrameLayout"
+            setBoundsInScreen(Rect(40, 300, 1040, 900))
+        }
+        @Suppress("DEPRECATION")
+        val fareNode = AccessibilityNodeInfo.obtain().apply {
+            text = "₹140"
+            setBoundsInScreen(Rect(80, 340, 300, 410))
+        }
+        @Suppress("DEPRECATION")
+        val pickupNode = AccessibilityNodeInfo.obtain().apply {
+            text = "Pickup 1.2 km"
+            setBoundsInScreen(Rect(80, 430, 600, 490))
+        }
+        @Suppress("DEPRECATION")
+        val dropNode = AccessibilityNodeInfo.obtain().apply {
+            text = "Drop 4.5 km"
+            setBoundsInScreen(Rect(80, 510, 600, 570))
+        }
+        @Suppress("DEPRECATION")
+        val acceptNode = AccessibilityNodeInfo.obtain().apply {
+            text = "Accept"
+            isClickable = true
+            isEnabled = true
+            setBoundsInScreen(Rect(620, 760, 980, 860))
+        }
+        org.robolectric.Shadows.shadowOf(overlayRoot).apply {
+            addChild(fareNode)
+            addChild(pickupNode)
+            addChild(dropNode)
+            addChild(acceptNode)
+        }
+
+        @Suppress("DEPRECATION")
+        val overlayWindow = AccessibilityWindowInfo.obtain()
+        org.robolectric.Shadows.shadowOf(overlayWindow).apply {
+            setId(99)
+            setType(AccessibilityWindowInfo.TYPE_SYSTEM)
+            setRoot(overlayRoot)
+        }
+
+        val shadowService = org.robolectric.Shadows.shadowOf(service)
+        shadowService.setWindows(listOf(overlayWindow))
+
+        @Suppress("DEPRECATION")
+        val event = AccessibilityEvent.obtain(AccessibilityEvent.TYPE_WINDOWS_CHANGED).apply {
+            packageName = "com.android.systemui"
+        }
+
+        // Ensure preconditions and advance Robolectric clock past debounce & snapshot intervals
+        GlobalAdminManager.setBanStateForTesting(UserBanState.NotBanned)
+        RapidoAccessibilityService.clearSanitizedUiSnapshotForTesting()
+        AppSettings.setMinFare(context, 50f)
+        org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofSeconds(3))
+        assertTrue("GlobalAdminManager must allow actions", GlobalAdminManager.canExecuteActions(context))
+        assertTrue("AutoAccept must be enabled", AppSettings.isAutoAcceptEnabled(service))
+        assertEquals("ShadowAccessibilityService windows size", 1, service.windows.size)
+        assertNotNull("Overlay window root must not be null", overlayWindow.root)
+        try {
+            service.onAccessibilityEvent(event)
+
+            val snapshot = RapidoAccessibilityService.getLastSanitizedUiSnapshotJson()
+            assertNotNull(
+                "TYPE_WINDOWS_CHANGED from systemui must NOT be dropped and should traverse Rapido overlay window",
+                snapshot
+            )
+        } finally {
+            RapidoAccessibilityService.clearProcessedOffersForTesting(service)
+            RapidoAccessibilityService.clearSanitizedUiSnapshotForTesting()
+            service.onDestroy()
+        }
+    }
+
+    @Test
+    fun `findMatchingLiveOffer tracks shifted card bounds, allows 400px Compose button, and protects overlays from foreground launch`() {
+        val service = RapidoAccessibilityService()
+
+        // 1. Live card re-matching after vertical list shift during acceptDelayMs
+        val originalOffer = ParsedRideOffer(
+            cardId = "orig_card",
+            totalFare = 120.0,
+            pickupDistanceKm = 1.4,
+            bounds = Rect(40, 200, 1040, 650)
+        )
+        val unrelatedCard = ParsedRideOffer(
+            cardId = "other_card",
+            totalFare = 75.0,
+            pickupDistanceKm = 2.1,
+            bounds = Rect(40, 100, 1040, 500)
+        )
+        val shiftedMatchingCard = ParsedRideOffer(
+            cardId = "live_shifted",
+            totalFare = 120.5, // within 1.0 tolerance
+            pickupDistanceKm = 1.5, // within 0.2 tolerance
+            bounds = Rect(40, 540, 1040, 990)
+        )
+
+        val matched = service.findMatchingLiveOffer(
+            originalOffer = originalOffer,
+            liveOffers = listOf(unrelatedCard, shiftedMatchingCard)
+        )
+        assertNotNull("Shifted card within fare/pickup tolerance must be matched", matched)
+        assertEquals(Rect(40, 540, 1040, 990), matched!!.bounds)
+
+        // 2. Compose Accept button up to 400px (and <= 0.45 * cardBounds.height()) is accepted
+        val tallCardBounds = Rect(40, 200, 1040, 1100) // height = 900 -> 45% = 405
+        @Suppress("DEPRECATION")
+        val composeButton = AccessibilityNodeInfo.obtain().apply {
+            isClickable = true
+            isEnabled = true
+            setBoundsInScreen(Rect(500, 700, 980, 1060)) // height = 360px (<= 400px & <= 405px)
+        }
+        @Suppress("DEPRECATION")
+        val labelChild = AccessibilityNodeInfo.obtain().apply {
+            isClickable = false
+            isEnabled = true
+            setBoundsInScreen(Rect(560, 840, 900, 920))
+        }
+        org.robolectric.Shadows.shadowOf(composeButton).addChild(labelChild)
+
+        val foundButton = service.findClickableParentWithinCard(labelChild, tallCardBounds)
+        assertEquals(composeButton, foundButton)
+
+        // 3. shouldBringTargetToForeground skips overlay windows and on-screen targetPkg windows
+        @Suppress("DEPRECATION")
+        val visibleRapidoRoot = AccessibilityNodeInfo.obtain().apply {
+            packageName = RapidoAccessibilityService.TARGET_PACKAGE
+        }
+        @Suppress("DEPRECATION")
+        val onScreenButton = AccessibilityNodeInfo.obtain().apply {
+            setBoundsInScreen(Rect(500, 700, 980, 820))
+        }
+        assertFalse(
+            "Must NOT bring target app to foreground when targetNode has valid on-screen bounds in visible targetPkg window",
+            service.shouldBringTargetToForeground(
+                targetNode = onScreenButton,
+                rootWindows = listOf(visibleRapidoRoot),
+                targetPkg = RapidoAccessibilityService.TARGET_PACKAGE,
+                screenWidthPx = 1080,
+                screenHeightPx = 2400
+            )
+        )
+
+        @Suppress("DEPRECATION")
+        val emptyBoundsButton = AccessibilityNodeInfo.obtain().apply {
+            setBoundsInScreen(Rect(0, 0, 0, 0))
+        }
+        assertTrue(
+            "Should bring target app to foreground when non-overlay targetNode has empty bounds",
+            service.shouldBringTargetToForeground(
+                targetNode = emptyBoundsButton,
+                rootWindows = listOf(visibleRapidoRoot),
+                targetPkg = RapidoAccessibilityService.TARGET_PACKAGE,
+                screenWidthPx = 1080,
+                screenHeightPx = 2400
+            )
+        )
+
+        val overlayAwareService = object : RapidoAccessibilityService() {
+            override fun isApplicationOverlayWindow(node: AccessibilityNodeInfo?): Boolean = node === emptyBoundsButton
+        }
+        assertFalse(
+            "Must NEVER bring target app to foreground for TYPE_APPLICATION_OVERLAY popups",
+            overlayAwareService.shouldBringTargetToForeground(
+                targetNode = emptyBoundsButton,
+                rootWindows = listOf(visibleRapidoRoot),
+                targetPkg = RapidoAccessibilityService.TARGET_PACKAGE,
+                screenWidthPx = 1080,
+                screenHeightPx = 2400
+            )
+        )
+    }
+
+    @Test
+    fun `resolvedUserDocId propagates from INIT_PROFILE across LicenseManager AppSettings and InAppMessageManager`() {
+        InAppMessageManager.resetForTesting(context, bypassUiDelay = true)
+        try {
+            assertFalse(
+                "PENDING_ACTION_ALLOWED_KEYS must not contain legacyCustomUserId",
+                LicenseManager.PENDING_ACTION_ALLOWED_KEYS.contains("legacyCustomUserId")
+            )
+            val initPayload = LicenseManager.buildInitProfilePayload(
+                firebaseUid = "auth_uid_new",
+                userEmail = "driver@example.com",
+                hardwareId = "HW-001",
+                legacyCustomId = "OM-OLD-999"
+            )
+            assertEquals(setOf("uid", "userEmail", "linkedHardwareId"), initPayload.keys)
+
+            // Initially null before resolution
+            assertNull(LicenseManager.resolvedUserDocIdFlow.value)
+
+            // Apply INIT_PROFILE completion with in-place resolvedUserId
+            LicenseManager.applyInitProfileActionData(
+                context = context,
+                actionData = mapOf(
+                    "status" to "COMPLETED",
+                    "resolvedUserId" to "in_place_doc_abc",
+                    "pointsBalance" to 250,
+                    "referralCode" to "OMNEW12"
+                )
+            )
+            assertEquals("in_place_doc_abc", LicenseManager.getResolvedUserDocId())
+            assertEquals("in_place_doc_abc", LicenseManager.resolvedUserDocIdFlow.value)
+            assertEquals(
+                "in_place_doc_abc",
+                AppSettings.resolveTargetUserDocId("auth_uid_new", LicenseManager.getResolvedUserDocId())
+            )
+            assertEquals(
+                "in_place_doc_abc",
+                InAppMessageManager.resolveUserMessageDocId("auth_uid_new", LicenseManager.getResolvedUserDocId())
+            )
+
+            // Targeted message addressed to resolvedUserDocId must be accepted, while unrelated uid is dropped
+            assertTrue(
+                InAppMessageManager.processUserMessageDocument(
+                    id = "msg_resolved_1",
+                    title = "Admin Notice",
+                    message = "Account linked",
+                    targetUid = "in_place_doc_abc",
+                    timestamp = 1_750_000_000_000L,
+                    currentUid = "auth_uid_new",
+                    resolvedUserDocId = "in_place_doc_abc"
+                )
+            )
+            assertFalse(
+                InAppMessageManager.processUserMessageDocument(
+                    id = "msg_other_user",
+                    title = "Other",
+                    message = "Should drop",
+                    targetUid = "someone_else_uid",
+                    timestamp = 1_750_000_000_001L,
+                    currentUid = "auth_uid_new",
+                    resolvedUserDocId = "in_place_doc_abc"
+                )
+            )
+
+            // Detaching listeners clears resolvedUserDocId
+            LicenseManager.detachListeners()
+            assertNull(LicenseManager.resolvedUserDocIdFlow.value)
+        } finally {
+            InAppMessageManager.resetForTesting(context, bypassUiDelay = true)
+        }
+    }
+
+    @Test
+    fun `floating overlay auto-recovers from stuck FLAG_NOT_TOUCHABLE via 2s timeout and failed accessibility taps reset it`() = runBlocking {
+        val overlayService = FloatingOverlayService()
+        val root = FrameLayout(context)
+        val params = WindowManager.LayoutParams(
+            150,
+            150,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+            PixelFormat.TRANSLUCENT
+        )
+        overlayService.overlayRoot = root
+        overlayService.windowLayoutParams = params
+        overlayService.isViewAttached = true
+        FloatingOverlayService.setActiveInstanceForTesting(overlayService)
+
+        // 1. Even if caller never resets setTemporarilyUntouchable(false), 2000ms safety timeout clears FLAG_NOT_TOUCHABLE
+        FloatingOverlayService.setTemporarilyUntouchable(true)
+        assertTrue(FloatingOverlayService.isTemporarilyUntouchable())
+        assertTrue((params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE) != 0)
+
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+            .idleFor(2100L, java.util.concurrent.TimeUnit.MILLISECONDS)
+
+        assertFalse(
+            "Safety timeout must clear isTemporarilyUntouchable after 2000ms",
+            FloatingOverlayService.isTemporarilyUntouchable()
+        )
+        assertTrue(
+            "Safety timeout must clear FLAG_NOT_TOUCHABLE on overlay WindowManager params",
+            (params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE) == 0
+        )
+
+        // 2. RapidoAccessibilityService executeCardAcceptClick fallback failure / empty-bounds node must reset FLAG_NOT_TOUCHABLE
+        LicenseManager.saveAuthoritativeLicensingCache(
+            context = context,
+            passTier = PassTier.DAILY,
+            passExpiry = System.currentTimeMillis() + 86_400_000L,
+            trialClaimed = 0L,
+            trialExpiry = 0L,
+            trialUsed = true
+        )
+        LicenseManager.refreshAccessStatus(context)
+        GlobalAdminManager.setBanStateForTesting(UserBanState.NotBanned)
+        AppSettings.setAutoAcceptEnabled(context, true)
+        AppSettings.setAutoClickEnabled(context, true)
+
+        val a11yService = org.robolectric.Robolectric.buildService(RapidoAccessibilityService::class.java)
+            .create()
+            .get()
+        try {
+            val offer = ParsedRideOffer(
+                cardId = "stuck_flag_test_card",
+                totalFare = 110.0,
+                pickupDistanceKm = 1.0,
+                bounds = Rect(40, 200, 1000, 600)
+            )
+            val evaluation = RideEvaluation(
+                offer = offer,
+                isAutoAcceptEnabled = true,
+                passesFare = true,
+                passesPickupDistance = true,
+                isAccepted = true,
+                decisionReason = "PASS"
+            )
+            @Suppress("DEPRECATION")
+            val emptyBoundsAccept = AccessibilityNodeInfo.obtain().apply {
+                text = "Accept"
+                isClickable = false
+                isEnabled = true
+                setBoundsInScreen(Rect(0, 0, 0, 0))
+            }
+            a11yService.executeCardAcceptClick(offer, evaluation, emptyBoundsAccept)
+
+            assertFalse(
+                "executeCardAcceptClick must NEVER leave FloatingOverlayService untouchable after fallback tap attempts",
+                FloatingOverlayService.isTemporarilyUntouchable()
+            )
+            assertTrue(
+                "FLAG_NOT_TOUCHABLE must be cleared after executeCardAcceptClick returns",
+                (params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE) == 0
+            )
+        } finally {
+            a11yService.onDestroy()
+            FloatingOverlayService.setActiveInstanceForTesting(null)
+        }
+    }
 }
+
 
 
