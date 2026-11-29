@@ -526,4 +526,209 @@ class PlatformHardeningTest {
             controller.destroy()
         }
     }
+
+    @Test
+    fun `rapido service triggers cooldown-guarded cloud config refresh after 3 consecutive parse misses`() {
+        val controller = Robolectric.buildService(RapidoAccessibilityService::class.java).create()
+        val service = controller.get()
+        var refreshCalls = 0
+        try {
+            com.example.data.repository.AppConfigRepository.resetForceRefreshCooldownForTesting()
+            service.resetParseMissStateForTesting()
+            com.example.data.repository.AppConfigRepository.forceRefreshOverrideForTesting = {
+                refreshCalls++
+                com.example.data.repository.AppConfig(latestVersionCode = 999)
+            }
+
+            // First 2 misses on active offer window must NOT refresh yet
+            assertFalse(service.onOfferParseOutcome(hasActiveOfferWindow = true, parsedCount = 0, nowElapsedMs = 1_000L))
+            assertEquals(1, service.getConsecutiveParseMissesForTesting())
+            assertFalse(service.onOfferParseOutcome(hasActiveOfferWindow = true, parsedCount = 0, nowElapsedMs = 2_000L))
+            assertEquals(2, service.getConsecutiveParseMissesForTesting())
+
+            // A successful parse resets consecutive miss counter cleanly
+            assertFalse(service.onOfferParseOutcome(hasActiveOfferWindow = true, parsedCount = 1, nowElapsedMs = 3_000L))
+            assertEquals(0, service.getConsecutiveParseMissesForTesting())
+
+            // 3 consecutive misses on active offer window trigger cooldown-guarded refresh
+            assertFalse(service.onOfferParseOutcome(hasActiveOfferWindow = true, parsedCount = 0, nowElapsedMs = 4_000L))
+            assertFalse(service.onOfferParseOutcome(hasActiveOfferWindow = true, parsedCount = 0, nowElapsedMs = 5_000L))
+            assertTrue(service.onOfferParseOutcome(hasActiveOfferWindow = true, parsedCount = 0, nowElapsedMs = 6_000L))
+            assertEquals(0, service.getConsecutiveParseMissesForTesting())
+
+            // Within 10-minute cooldown, 3 more misses must NOT re-trigger
+            assertFalse(service.onOfferParseOutcome(hasActiveOfferWindow = true, parsedCount = 0, nowElapsedMs = 7_000L))
+            assertFalse(service.onOfferParseOutcome(hasActiveOfferWindow = true, parsedCount = 0, nowElapsedMs = 8_000L))
+            assertFalse(service.onOfferParseOutcome(hasActiveOfferWindow = true, parsedCount = 0, nowElapsedMs = 9_000L))
+
+            // Give IO coroutine a moment to run test override once
+            Thread.sleep(150L)
+            assertEquals(1, refreshCalls)
+
+            // After 10-minute cooldown, 3 more misses trigger a second refresh
+            val afterCooldown = 6_000L + RapidoAccessibilityService.PARSE_MISS_REFRESH_COOLDOWN_MS + 1_000L
+            assertFalse(service.onOfferParseOutcome(hasActiveOfferWindow = true, parsedCount = 0, nowElapsedMs = afterCooldown))
+            assertFalse(service.onOfferParseOutcome(hasActiveOfferWindow = true, parsedCount = 0, nowElapsedMs = afterCooldown + 10L))
+            assertTrue(service.onOfferParseOutcome(hasActiveOfferWindow = true, parsedCount = 0, nowElapsedMs = afterCooldown + 20L))
+            Thread.sleep(150L)
+            assertEquals(2, refreshCalls)
+        } finally {
+            com.example.data.repository.AppConfigRepository.resetForceRefreshCooldownForTesting()
+            service.resetParseMissStateForTesting()
+            controller.destroy()
+        }
+    }
+
+    @Test
+    fun `github update manager supports etag 304 and rate-limited head redirect fallback`() = runBlocking {
+        try {
+            GitHubUpdateManager.clearCachedUpdate(context)
+            GitHubUpdateManager.clearSkippedVersion(context)
+            context.getSharedPreferences(GitHubUpdateManager.PREFS_NAME, Context.MODE_PRIVATE).edit().clear().commit()
+
+            val expectedApk = GitHubUpdateManager.resolveFallbackApkFileName()
+            var seenIfNoneMatch: String? = null
+
+            // 1. 200 OK saves ETag & caches update
+            GitHubUpdateManager.httpTestInterceptor = { url, method, headers ->
+                if (url == GitHubUpdateManager.LATEST_RELEASE_API_URL && method == "GET") {
+                    seenIfNoneMatch = headers["If-None-Match"]
+                    GitHubUpdateManager.HttpTestResponse(
+                        code = 200,
+                        body = """
+                            {
+                              "tag_name": "v2.0.0-build-99999",
+                              "name": "Build 99999",
+                              "body": "ETag release",
+                              "published_at": "2026-11-29T00:00:00Z",
+                              "assets": [
+                                {
+                                  "name": "$expectedApk",
+                                  "browser_download_url": "https://github.com/autoacceptapp/Order-master/releases/download/v2.0.0-build-99999/$expectedApk",
+                                  "size": 1234567
+                                }
+                              ]
+                            }
+                        """.trimIndent(),
+                        headers = mapOf("ETag" to "\"etag-v2-99999\"")
+                    )
+                } else null
+            }
+
+            val firstResult = GitHubUpdateManager.checkForUpdates(
+                context = context,
+                currentVersion = "1.0.0",
+                currentVersionCode = 1,
+                notifySystem = false
+            )
+            assertTrue("Expected UpdateAvailable on 200 OK, got $firstResult", firstResult is UpdateResult.UpdateAvailable)
+            assertEquals("v2.0.0-build-99999", (firstResult as UpdateResult.UpdateAvailable).latestVersion)
+
+            // 2. Subsequent check sends If-None-Match and receives 304 Not Modified -> returns cached UpdateAvailable cleanly
+            GitHubUpdateManager.httpTestInterceptor = { url, method, headers ->
+                if (url == GitHubUpdateManager.LATEST_RELEASE_API_URL && method == "GET") {
+                    seenIfNoneMatch = headers["If-None-Match"]
+                    GitHubUpdateManager.HttpTestResponse(code = 304)
+                } else null
+            }
+            val notModifiedResult = GitHubUpdateManager.checkForUpdates(
+                context = context,
+                currentVersion = "1.0.0",
+                currentVersionCode = 1,
+                notifySystem = false
+            )
+            assertEquals("\"etag-v2-99999\"", seenIfNoneMatch)
+            assertTrue("304 Not Modified must reuse cached update without error, got $notModifiedResult", notModifiedResult is UpdateResult.UpdateAvailable)
+
+            // 3. Clear cache and hit HTTP 403/429 rate limit -> HEAD redirect fallback extracts tag cleanly
+            GitHubUpdateManager.clearCachedUpdate(context)
+            GitHubUpdateManager.httpTestInterceptor = { url, method, _ ->
+                when {
+                    url == GitHubUpdateManager.LATEST_RELEASE_API_URL -> GitHubUpdateManager.HttpTestResponse(code = 429)
+                    url == GitHubUpdateManager.LATEST_RELEASE_WEB_URL && method == "HEAD" -> GitHubUpdateManager.HttpTestResponse(
+                        code = 302,
+                        headers = mapOf("Location" to "https://github.com/autoacceptapp/Order-master/releases/tag/v3.0.0-build-999999")
+                    )
+                    else -> null
+                }
+            }
+            val rateLimitedResult = GitHubUpdateManager.checkForUpdates(
+                context = context,
+                currentVersion = "1.0.0",
+                currentVersionCode = 1,
+                notifySystem = false
+            )
+            assertTrue("429 + HEAD redirect fallback must succeed cleanly, got $rateLimitedResult", rateLimitedResult is UpdateResult.UpdateAvailable)
+            val fallbackUpdate = rateLimitedResult as UpdateResult.UpdateAvailable
+            assertEquals("v3.0.0-build-999999", fallbackUpdate.latestVersion)
+            assertEquals(999999, fallbackUpdate.latestVersionCode)
+            assertTrue(fallbackUpdate.downloadUrl.endsWith("/releases/download/v3.0.0-build-999999/$expectedApk"))
+
+            // 4. Rate limit with NO redirect & NO cache returns NoUpdate (no alarming error dialog)
+            GitHubUpdateManager.clearCachedUpdate(context)
+            GitHubUpdateManager.httpTestInterceptor = { _, _, _ -> GitHubUpdateManager.HttpTestResponse(code = 403) }
+            val silentFallback = GitHubUpdateManager.checkForUpdates(
+                context = context,
+                currentVersion = "1.0.0",
+                currentVersionCode = 1,
+                notifySystem = false
+            )
+            assertTrue("Rate limit without redirect/cache must return NoUpdate instead of Error, got $silentFallback", silentFallback is UpdateResult.NoUpdate)
+        } finally {
+            GitHubUpdateManager.httpTestInterceptor = null
+            GitHubUpdateManager.clearCachedUpdate(context)
+        }
+    }
+
+    @Test
+    fun `license manager tolerates 4-min negative NTP drift while rejecting 10-min rollback and self-healing online`() {
+        try {
+            org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofHours(24))
+            LicenseManager.resetStateForTesting(context)
+
+            val now = System.currentTimeMillis()
+            val elapsed = android.os.SystemClock.elapsedRealtime()
+
+            // Save active Pro Pass so offline grace is active
+            LicenseManager.saveAuthoritativeLicensingCache(
+                context = context,
+                passTier = PassTier.MONTHLY,
+                passExpiry = now + 7L * 86_400_000L,
+                trialClaimed = 0L,
+                trialExpiry = 0L,
+                trialUsed = false
+            )
+
+            // 1. Minor 4-minute negative NTP adjustment (now vs lastSync = now + 240s, wall delta = -240s) -> tolerated NONE
+            LicenseManager.setLastServerSyncForTesting(
+                elapsedMs = elapsed,
+                wallClockMs = now + 240_000L
+            )
+            assertEquals(
+                LicenseManager.ClockTamperStatus.NONE,
+                LicenseManager.classifyClockTampering(context)
+            )
+            assertFalse(LicenseManager.isOfflineGracePeriodExpired(context))
+
+            // 2. Hard 10-minute rollback exploit -> HARD_TAMPER & voids grace immediately
+            LicenseManager.setLastServerSyncForTesting(
+                elapsedMs = elapsed,
+                wallClockMs = now + 600_000L
+            )
+            assertEquals(
+                LicenseManager.ClockTamperStatus.HARD_TAMPER,
+                LicenseManager.classifyClockTampering(context)
+            )
+            assertTrue(LicenseManager.isOfflineGracePeriodExpired(context))
+
+            // 3. Authoritative online sync heals baseline back to NONE
+            LicenseManager.healClockBaselineAfterOnlineSync(context, trustedServerMs = now)
+            assertEquals(
+                LicenseManager.ClockTamperStatus.NONE,
+                LicenseManager.classifyClockTampering(context)
+            )
+        } finally {
+            LicenseManager.resetStateForTesting(context)
+        }
+    }
 }

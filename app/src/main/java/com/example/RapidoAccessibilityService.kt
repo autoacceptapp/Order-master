@@ -66,6 +66,9 @@ open class RapidoAccessibilityService : AccessibilityService() {
         const val MAX_DIAGNOSTIC_NODES = 120
         const val SERVICE_ALERT_CHANNEL_ID = "order_master_service_alert_channel"
         const val SERVICE_KILLED_NOTIFICATION_ID = 2051
+        const val PARSE_MISS_REFRESH_THRESHOLD = 3
+        const val PARSE_MISS_REFRESH_COOLDOWN_MS = 10 * 60 * 1000L
+        private const val OVERLAY_SYNC_THROTTLE_MS = 15_000L
 
         @Volatile
         var isServiceRunning: Boolean = false
@@ -645,6 +648,54 @@ open class RapidoAccessibilityService : AccessibilityService() {
         }
     }
 
+    // Self-healing parse miss & overlay sync state
+    @Volatile
+    private var consecutiveParseMisses: Int = 0
+    @Volatile
+    private var lastCloudRefreshTriggerElapsedMs: Long = 0L
+    @Volatile
+    private var lastOverlaySyncCheckElapsedMs: Long = 0L
+
+    @androidx.annotation.VisibleForTesting
+    internal fun onOfferParseOutcome(
+        hasActiveOfferWindow: Boolean,
+        parsedCount: Int,
+        nowElapsedMs: Long = SystemClock.elapsedRealtime()
+    ): Boolean {
+        if (parsedCount > 0) {
+            consecutiveParseMisses = 0
+            return false
+        }
+        if (!hasActiveOfferWindow) {
+            return false
+        }
+        consecutiveParseMisses++
+        if (consecutiveParseMisses >= PARSE_MISS_REFRESH_THRESHOLD) {
+            consecutiveParseMisses = 0
+            val cooldownElapsed = lastCloudRefreshTriggerElapsedMs == 0L ||
+                (nowElapsedMs - lastCloudRefreshTriggerElapsedMs) >= PARSE_MISS_REFRESH_COOLDOWN_MS ||
+                nowElapsedMs < lastCloudRefreshTriggerElapsedMs
+            if (cooldownElapsed) {
+                lastCloudRefreshTriggerElapsedMs = nowElapsedMs
+                Log.w(TAG, "3 consecutive offer parse misses on active Rapido window; triggering cooldown-guarded cloud config refresh.")
+                serviceScope.launch(Dispatchers.IO) {
+                    runCatching { AppConfigRepository.forceRefreshFromCloud(nowElapsedMs = nowElapsedMs) }
+                }
+                return true
+            }
+        }
+        return false
+    }
+
+    @androidx.annotation.VisibleForTesting
+    internal fun getConsecutiveParseMissesForTesting(): Int = consecutiveParseMisses
+
+    @androidx.annotation.VisibleForTesting
+    internal fun resetParseMissStateForTesting() {
+        consecutiveParseMisses = 0
+        lastCloudRefreshTriggerElapsedMs = 0L
+    }
+
     // Cache of recently processed offer hashes to prevent re-evaluating the same order repeatedly
     private val processedOfferIds = LinkedHashSet<String>()
     private val maxProcessedHistory = 50
@@ -654,6 +705,7 @@ open class RapidoAccessibilityService : AccessibilityService() {
             val isPro = LicenseManager.isAccessGranted()
             val canAuto = LicenseManager.hasAnyAutoAcceptCapability()
             Log.d(TAG, "Periodic 30s check: Mode = ${if (isPro) "PRO MODE" else if (canAuto) "FREE MODE (Custom Filters)" else "FREE MODE (Locked)"}")
+            ensureFloatingOverlaySynced()
             mainHandler.postDelayed(this, 30_000L)
         }
     }
@@ -786,8 +838,12 @@ open class RapidoAccessibilityService : AccessibilityService() {
             val overlayOn = AppSettings.isFloatingOverlayEnabled(this)
             val canDraw = PermissionUtils.canDrawOverlays(this)
             val isOverlayUnlocked = LicenseManager.isFeatureUnlocked(FeatureIds.FLOATING_OVERLAY)
-            if (masterOn && overlayOn && canDraw && isOverlayUnlocked && !FloatingOverlayService.isServiceRunning) {
-                FloatingOverlayService.start(this)
+            if (masterOn && overlayOn && canDraw && isOverlayUnlocked) {
+                if (!FloatingOverlayService.isServiceRunning) {
+                    FloatingOverlayService.start(this)
+                } else if (!isPendingExecution) {
+                    FloatingOverlayService.requestSelfHealCheck()
+                }
             }
         }.onFailure {
             Log.w(TAG, "ensureFloatingOverlaySynced notice: ${it.message}")
@@ -929,6 +985,15 @@ open class RapidoAccessibilityService : AccessibilityService() {
             return
         }
 
+        // Throttled self-healing overlay check on active accessibility events
+        val nowForSync = SystemClock.elapsedRealtime()
+        if (nowForSync - lastOverlaySyncCheckElapsedMs >= OVERLAY_SYNC_THROTTLE_MS ||
+            nowForSync < lastOverlaySyncCheckElapsedMs
+        ) {
+            lastOverlaySyncCheckElapsedMs = nowForSync
+            ensureFloatingOverlaySynced()
+        }
+
         // 3b. Operating Mode Detection (Freemium Model)
         // Free Mode runs without stopping the accessibility service; Pro Mode enables custom filters.
         val isProMode = PassManager.isAccessGranted(this)
@@ -991,6 +1056,7 @@ open class RapidoAccessibilityService : AccessibilityService() {
             // (excluding Rapido's left-side mini-tab strip on multi-order screens).
             val offers = RideOfferParser.parseCards(candidateWindows, screenWidthPx)
             parsedOffers = offers
+            onOfferParseOutcome(hasActiveOfferWindow = true, parsedCount = offers.size, nowElapsedMs = currentTime)
 
             if (offers.isEmpty()) {
                 // Capture latest sanitized tree whenever an active offer screen fails to parse cards
@@ -1067,6 +1133,7 @@ open class RapidoAccessibilityService : AccessibilityService() {
                         val screenWidthPx = getScreenDimensionsPx().first.toInt()
                         offers = RideOfferParser.parseCards(candidate, screenWidthPx)
                         if (offers.isNotEmpty()) {
+                            onOfferParseOutcome(hasActiveOfferWindow = true, parsedCount = offers.size)
                             val newOffers = synchronized(processedOfferIds) {
                                 offers.filter { !processedOfferIds.contains(it.id) }
                             }

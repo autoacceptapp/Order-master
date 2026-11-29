@@ -103,6 +103,9 @@ fun OrderHistoryScreen(
     val coroutineScope = rememberCoroutineScope()
     val isAdLoading by RewardedAdManager.isLoadingState.collectAsState()
     val isAdNoFill by RewardedAdManager.isNoFillState.collectAsState()
+    val isAdFailed by RewardedAdManager.isAdFailedState.collectAsState()
+    val adErrorMessage by RewardedAdManager.lastErrorMessage.collectAsState()
+    val hasAdFailure = (isAdNoFill || isAdFailed) && !isAdLoading && !RewardedAdManager.isAdLoaded()
 
     val handleWatchAd: () -> Unit = {
         var act: Activity? = null
@@ -141,7 +144,7 @@ fun OrderHistoryScreen(
             }
         } else {
             Toast.makeText(context, RewardedAdManager.getUnavailableMessage(), Toast.LENGTH_SHORT).show()
-            RewardedAdManager.loadAd(context)
+            RewardedAdManager.forceRetryLoadAd(context)
         }
     }
 
@@ -351,11 +354,20 @@ fun OrderHistoryScreen(
                         tint = AmberAccent,
                         modifier = Modifier.size(22.dp)
                     )
-                    Text(
-                        text = "Points Kam Hai? Free +5 Pts",
-                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold),
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
+                    Column {
+                        Text(
+                            text = "Points Kam Hai? Free +5 Pts",
+                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        if (hasAdFailure) {
+                            Text(
+                                text = adErrorMessage ?: RewardedAdManager.NO_FILL_USER_MESSAGE,
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                                color = Color(0xFFB45309)
+                            )
+                        }
+                    }
                 }
                 Spacer(modifier = Modifier.width(8.dp))
                 Button(
@@ -379,7 +391,7 @@ fun OrderHistoryScreen(
                     Text(
                         text = when {
                             isAdLoading && !RewardedAdManager.isAdLoaded() -> "Load Ho Raha..."
-                            isAdNoFill && !RewardedAdManager.isAdLoaded() -> "Retry (+5 Pts)"
+                            hasAdFailure -> "Retry (+5 Pts)"
                             else -> "Ad Dekhein (+5 Pts)"
                         },
                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),

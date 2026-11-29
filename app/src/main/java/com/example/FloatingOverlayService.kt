@@ -199,9 +199,26 @@ class FloatingOverlayService : Service() {
             instance.mainHandler.removeCallbacks(untouchableSafetyResetRunnable)
             if (untouchable) {
                 instance.mainHandler.postDelayed(untouchableSafetyResetRunnable, UNTOUCHABLE_SAFETY_TIMEOUT_MS)
+            } else {
+                instance.windowLayoutParams?.let { params ->
+                    params.flags = params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+                }
             }
             if (!isServiceRunning) return
             applyTouchabilityToInstance(instance)
+        }
+
+        /**
+         * Self-heals any dropped overlay window or stuck FLAG_NOT_TOUCHABLE flag when
+         * RapidoAccessibilityService is active and overlay permissions/toggles allow.
+         */
+        fun requestSelfHealCheck() {
+            val instance = activeInstance ?: return
+            if (!isServiceRunning) return
+            instance.mainHandler.post {
+                if (!isServiceRunning) return@post
+                instance.performSelfHealCheck()
+            }
         }
 
         /**
@@ -339,7 +356,28 @@ class FloatingOverlayService : Service() {
                 stopSelf()
                 return
             }
+            performSelfHealCheck()
             mainHandler.postDelayed(this, 30_000L) // Re-evaluate every 30 seconds
+        }
+    }
+
+    internal fun performSelfHealCheck() {
+        val masterOn = runCatching { AppSettings.isAutoAcceptEnabled(this) }.getOrDefault(false)
+        val overlayOn = runCatching { AppSettings.isFloatingOverlayEnabled(this) }.getOrDefault(false)
+        val canDraw = runCatching { PermissionUtils.canDrawOverlays(this) }.getOrDefault(false)
+        val isUnlocked = LicenseManager.isFeatureUnlocked(FeatureIds.FLOATING_OVERLAY)
+
+        if (!masterOn || !overlayOn || !canDraw || !isUnlocked) {
+            return
+        }
+
+        val root = overlayRoot
+        if (!isViewAttached || root == null || !root.isAttachedToWindow) {
+            Log.i(TAG, "Self-healing detached floating overlay window.")
+            ensureOverlayAttached()
+        }
+        if (!isTemporarilyUntouchable) {
+            applyTouchabilityToInstance(this)
         }
     }
 
@@ -1053,8 +1091,13 @@ class FloatingOverlayService : Service() {
             params.flags = params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
         }
 
-        if (!isViewAttached && !root.isAttachedToWindow) {
+        if (!isViewAttached || !root.isAttachedToWindow) {
             try {
+                if (root.isAttachedToWindow) {
+                    isViewAttached = true
+                    safeUpdateViewLayout(root, params)
+                    return
+                }
                 wm.addView(root, params)
                 isViewAttached = true
                 Log.d(TAG, "Floating overlay view successfully added to WindowManager.")
@@ -1068,6 +1111,8 @@ class FloatingOverlayService : Service() {
                 Log.e(TAG, "Failed to attach overlay window to WindowManager", e)
                 isViewAttached = false
             }
+        } else if (!isTemporarilyUntouchable) {
+            safeUpdateViewLayout(root, params)
         }
     }
 

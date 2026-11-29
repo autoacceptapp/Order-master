@@ -1113,8 +1113,8 @@ object LicenseManager {
         val deltaWall = currentWall - syncWall
         val deltaElapsed = currentElapsed - syncElapsed
 
-        // 1. Clock turned backwards into the past (rollback exploit)
-        if (deltaWall < -60_000L) {
+        // 1. Clock turned backwards significantly (rollback exploit, allowing minor carrier/NTP jitter)
+        if (deltaWall < -MAX_ALLOWED_CLOCK_DRIFT_MS) {
             Log.w(TAG, "Clock tampering detected: Wall clock wound back by ${-deltaWall}ms")
             return ClockTamperStatus.HARD_TAMPER
         }
@@ -1363,7 +1363,7 @@ object LicenseManager {
                 activePaidPassExpiryMs = resolveActivePaidPassExpiryMs(ctx, nowWall),
                 nowMs = nowWall
             )
-            if (offlineWallDuration < -60_000L || nowWall > deadlineMs) {
+            if (offlineWallDuration < -MAX_ALLOWED_CLOCK_DRIFT_MS || nowWall > deadlineMs) {
                 Log.w(
                     TAG,
                     "Offline grace period expired or clock tampering detected: duration=${offlineWallDuration}ms, limit=${effectiveGraceMs}ms"
@@ -1759,6 +1759,38 @@ object LicenseManager {
             recordServerTimeSync(serverDateMs)
         } else if (isUnitTestEnvironment()) {
             recordServerTimeSync(System.currentTimeMillis())
+        }
+    }
+
+    /**
+     * Re-calibrates authoritative server clock baseline and clears any false clock-tamper state
+     * once an authoritative online Firestore sync succeeds.
+     */
+    @VisibleForTesting
+    internal fun healClockBaselineAfterOnlineSync(
+        context: Context,
+        trustedServerMs: Long? = null
+    ) {
+        val currentStatus = classifyClockTampering(context)
+        if (currentStatus == ClockTamperStatus.NONE && serverTimeBaselineMs > 0L) {
+            return
+        }
+        val authoritativeTs = trustedServerMs?.takeIf { it > 1_700_000_000_000L }
+            ?: if (isUnitTestEnvironment()) System.currentTimeMillis() else null
+
+        if (authoritativeTs != null) {
+            recordServerTimeSync(authoritativeTs)
+            refreshAccessStatus(context)
+            Log.i(TAG, "Self-healed clock baseline ($currentStatus -> NONE) after online Firestore sync.")
+        } else if (currentStatus != ClockTamperStatus.NONE) {
+            scope.launch {
+                try {
+                    fetchServerTimeBaseline()
+                } catch (_: Exception) {}
+                withContext(Dispatchers.Main) {
+                    refreshAccessStatus(context)
+                }
+            }
         }
     }
 
@@ -2789,6 +2821,11 @@ object LicenseManager {
                     dispatchSilentProfileUpdateWithPriority(customUserId, updatesNeeded)
                 }
 
+                ctx?.let { c ->
+                    if (!snapshot.metadata.isFromCache) {
+                        healClockBaselineAfterOnlineSync(c, parsed.lastActionTimeMs)
+                    }
+                }
                 refreshAccessStatus()
                 Log.d(TAG, "Synced user from Firestore (${snapshot.id}, v${parsed.schemaVersion}): points=$points, passType=$passType, folder=$expectedFolder, code=${_referralCode.value}")
             }
@@ -3278,6 +3315,10 @@ object LicenseManager {
                     trialUsed = serverTrialUsed,
                     removeAdsExpiry = serverRemoveAdsExpiry
                 )
+
+                if (snapshot.metadata.isFromCache.not()) {
+                    healClockBaselineAfterOnlineSync(ctx, parsed.lastActionTimeMs)
+                }
 
                 withContext(Dispatchers.Main) { refreshAccessStatus(ctx) }
                 val resolvedExpiry = if (tier == PassTier.REMOVE_ADS) effectiveRemoveAds else proExpiry

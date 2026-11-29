@@ -103,8 +103,11 @@ import androidx.compose.foundation.Image
 import androidx.compose.ui.res.painterResource
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.AccountCircle
+import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.CardGiftcard
 import androidx.compose.material.icons.filled.Lock
+import com.example.data.PaymentVerificationRepository
+import com.example.data.PaymentVerificationState
 import com.example.ui.OrderMasterViewModel
 import com.example.ui.theme.AmberAccent
 import com.example.ui.theme.PrimaryEmerald
@@ -147,8 +150,14 @@ fun HomeScreen(
     }
     var awaitingAccessibilityReturn by remember { mutableStateOf(false) }
 
-    // Live-refresh permission health on ON_RESUME and auto-surface Restricted Settings Guide
-    // if Accessibility remains OFF after returning from system settings on Android 13/14+.
+    val coroutineScope = rememberCoroutineScope()
+    val pendingVerificationState by PaymentVerificationRepository.defaultInstance.verificationState.collectAsState()
+    var persistedPendingUtr by remember {
+        mutableStateOf(PaymentVerificationRepository.defaultInstance.loadPersistedPendingUtr(context))
+    }
+
+    // Live-refresh permission health + silent background UTR verification check on ON_RESUME
+    // and auto-surface Restricted Settings Guide if Accessibility remains OFF on Android 13/14+.
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
@@ -163,6 +172,20 @@ fun HomeScreen(
                         onOpenRestrictedSettingsGuide()
                     }
                 }
+
+                coroutineScope.launch {
+                    val activatedTier = PaymentVerificationRepository.defaultInstance
+                        .checkPersistedPendingSilentlyForHome(context)
+                    persistedPendingUtr = PaymentVerificationRepository.defaultInstance
+                        .loadPersistedPendingUtr(context)
+                    if (activatedTier != null) {
+                        Toast.makeText(
+                            context,
+                            "🎉 Payment verified! ${activatedTier.title} ab chalu ho gaya hai.",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
+                }
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -173,10 +196,21 @@ fun HomeScreen(
 
     val isAutomationActive = settingsState.isAutoAcceptEnabled && isServiceRunningInSystem
 
-    // 3. Server-Side / Expiry Date Check on opening HomeScreen
+    // 3. Server-Side / Expiry Date + Silent Persisted UTR Check on opening HomeScreen
     LaunchedEffect(Unit) {
         if (!LicenseManager.hasLoadedLicensing) {
             PassManager.verifyServerPassStatus(context)
+        }
+        val activatedTier = PaymentVerificationRepository.defaultInstance
+            .checkPersistedPendingSilentlyForHome(context)
+        persistedPendingUtr = PaymentVerificationRepository.defaultInstance
+            .loadPersistedPendingUtr(context)
+        if (activatedTier != null) {
+            Toast.makeText(
+                context,
+                "🎉 Payment verified! ${activatedTier.title} ab chalu ho gaya hai.",
+                Toast.LENGTH_LONG
+            ).show()
         }
     }
 
@@ -220,6 +254,37 @@ fun HomeScreen(
             .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
+        // =========================================================================================
+        // COMPONENT -1: SELF-HEALING 1-TAP SETUP & OEM HEALTH CARD (TOP PRIORITY)
+        // =========================================================================================
+        if (!isServiceRunningInSystem || !isOverlayEnabled || !isBatteryUnrestricted) {
+            FixSetupTopCard(
+                isAccessibilityEnabled = isServiceRunningInSystem,
+                isOverlayEnabled = isOverlayEnabled,
+                isBatteryUnrestricted = isBatteryUnrestricted,
+                onFixPriority = {
+                    when {
+                        !isServiceRunningInSystem -> launchAccessibilitySettingsWithGuideFallback()
+                        !isOverlayEnabled -> PermissionUtils.openOverlaySettings(context)
+                        else -> PermissionUtils.openBatteryOptimizationSettings(context)
+                    }
+                },
+                onOpenRestrictedGuide = onOpenRestrictedSettingsGuide
+            )
+        }
+
+        val activePendingUtr = when (val pv = pendingVerificationState) {
+            is PaymentVerificationState.Pending -> pv.utr
+            is PaymentVerificationState.PendingBackgroundReview -> pv.utr
+            else -> persistedPendingUtr?.utr
+        }
+        if (activePendingUtr != null && pendingVerificationState !is PaymentVerificationState.Success) {
+            HomePendingVerificationCard(
+                utr = activePendingUtr,
+                onCheckStatus = onNavigateToPaymentVerification
+            )
+        }
+
         // =========================================================================================
         // COMPONENT 0: 3-STEP GUIDED SETUP BANNER (ALWAYS CLEAR NEXT ACTION)
         // =========================================================================================
@@ -1539,4 +1604,179 @@ private fun LicenseStatusHomeCard(
         }
     }
 }
+
+@Composable
+private fun FixSetupTopCard(
+    isAccessibilityEnabled: Boolean,
+    isOverlayEnabled: Boolean,
+    isBatteryUnrestricted: Boolean,
+    onFixPriority: () -> Unit,
+    onOpenRestrictedGuide: () -> Unit
+) {
+    val missingTitle = when {
+        !isAccessibilityEnabled -> "Accessibility Service Band Hai"
+        !isOverlayEnabled -> "Floating Overlay Permission Band Hai"
+        else -> "Battery Saver Service Ko Kill Kar Sakta Hai"
+    }
+    val missingHint = when {
+        !isAccessibilityEnabled ->
+            "Auto-accept aur ride detection ke liye Accessibility ON karein."
+        !isOverlayEnabled ->
+            "Rapido ke upar 1-tap toggle rakhne ke liye Overlay permission dein."
+        else ->
+            "Background me app chalta rahe, isliye Battery Unrestricted karein."
+    }
+
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("fix_setup_top_card"),
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = AmberAccent.copy(alpha = 0.14f)
+        ),
+        border = BorderStroke(1.5.dp, AmberAccent.copy(alpha = 0.65f))
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = AmberAccent.copy(alpha = 0.22f),
+                    modifier = Modifier.size(38.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Default.Build,
+                            contentDescription = "Setup fix needed",
+                            tint = Color(0xFFB45309),
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = missingTitle,
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = missingHint,
+                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Button(
+                    onClick = onFixPriority,
+                    shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = AmberAccent,
+                        contentColor = Color.Black
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("fix_setup_1tap_button")
+                ) {
+                    Text(
+                        text = "Fix Setup (1-Tap)",
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                if (!isAccessibilityEnabled && PermissionUtils.isAndroid13OrHigher()) {
+                    OutlinedButton(
+                        onClick = onOpenRestrictedGuide,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("fix_setup_restricted_guide_button")
+                    ) {
+                        Text(
+                            text = "Restricted Guide",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HomePendingVerificationCard(
+    utr: String,
+    onCheckStatus: () -> Unit
+) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onCheckStatus() }
+            .testTag("home_pending_utr_card"),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = PrimaryEmerald.copy(alpha = 0.1f)
+        ),
+        border = BorderStroke(1.dp, PrimaryEmerald.copy(alpha = 0.45f))
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Bank SMS verification background me chal raha hai",
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = "UTR $utr safe hai — confirm hote hi pass chalu ho jayega",
+                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Spacer(modifier = Modifier.width(8.dp))
+            FilledTonalButton(
+                onClick = onCheckStatus,
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("home_check_pending_utr_button")
+            ) {
+                Text(
+                    text = "Check Status",
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
 

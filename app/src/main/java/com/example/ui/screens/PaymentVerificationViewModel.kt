@@ -192,10 +192,14 @@ class PaymentVerificationViewModel(
 
     /**
      * Submits the 12-digit UTR for automatic verification against Firestore.
-     * Guards against duplicate rapid button taps while a verification request is already in-flight.
+     * Guards against duplicate rapid button taps and accidental re-submissions while Pending / PendingBackgroundReview.
      */
     fun submitVerification(context: Context) {
-        if (uiState.value is PaymentVerificationState.Loading) {
+        val currentState = uiState.value
+        if (currentState is PaymentVerificationState.Loading ||
+            currentState is PaymentVerificationState.Pending ||
+            currentState is PaymentVerificationState.PendingBackgroundReview
+        ) {
             return
         }
         val currentUtr = _utrInput.value.trim()
@@ -211,27 +215,73 @@ class PaymentVerificationViewModel(
     }
 
     /**
-     * Forces an immediate server status check for an active Pending UTR (helpful on poor 4G or after 120s).
+     * Forces an immediate server status check for an active Pending or PendingBackgroundReview UTR.
      */
     fun recheckPendingStatus(context: Context) {
+        when (val state = uiState.value) {
+            is PaymentVerificationState.Pending -> repository.recheckPendingStatus(
+                context = context.applicationContext,
+                rawUtr = state.utr,
+                selectedTier = _selectedTier.value
+            )
+            is PaymentVerificationState.PendingBackgroundReview -> repository.recheckPendingStatus(
+                context = context.applicationContext,
+                rawUtr = state.utr,
+                selectedTier = state.selectedTier
+            )
+            else -> Unit
+        }
+    }
+
+    /**
+     * Restores persisted background UTR review (if any) and rechecks status on screen open / ON_RESUME.
+     */
+    fun onScreenResumed(context: Context) {
+        repository.restoreOrRecheckPendingOnResume(context.applicationContext)
+        when (val state = uiState.value) {
+            is PaymentVerificationState.Pending -> {
+                if (_utrInput.value.isBlank()) _utrInput.value = state.utr
+                _selectedTier.value = state.selectedTier
+            }
+            is PaymentVerificationState.PendingBackgroundReview -> {
+                if (_utrInput.value.isBlank()) _utrInput.value = state.utr
+                _selectedTier.value = state.selectedTier
+            }
+            else -> Unit
+        }
+    }
+
+    /**
+     * Transitions an active Pending banner smoothly to PendingBackgroundReview once 120s completes.
+     */
+    fun onPendingTimeoutReached(context: Context) {
         val pending = uiState.value as? PaymentVerificationState.Pending ?: return
-        repository.recheckPendingStatus(
+        repository.transitionPendingToBackgroundReview(
             context = context.applicationContext,
-            rawUtr = pending.utr,
-            selectedTier = _selectedTier.value
+            utr = pending.utr,
+            tier = pending.selectedTier,
+            submittedAtMs = pending.submittedAtMs
         )
     }
 
     /**
-     * Cancels real-time listening and resets state back to Idle.
+     * Detaches the Firestore real-time listener on UI leave without discarding persisted background UTR review.
      */
-    fun cancelPending() {
+    fun detachRealtimeListenerOnly() {
         repository.cancelPendingListener()
-        repository.resetState()
+    }
+
+    /**
+     * Explicitly cancels tracking & clears persisted UTR (triggered by "UTR Badlein").
+     */
+    @JvmOverloads
+    fun cancelPending(context: Context? = null) {
+        context?.let { repository.clearPersistedPendingUtr(it.applicationContext) }
+        repository.resetState(clearPersisted = true)
     }
 
     fun resetState() {
-        repository.resetState()
+        repository.resetState(clearPersisted = true)
     }
 
     override fun onCleared() {

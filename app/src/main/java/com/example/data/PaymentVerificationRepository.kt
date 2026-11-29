@@ -51,6 +51,16 @@ sealed class PaymentVerificationState {
         val message: String,
         val submittedAtMs: Long = System.currentTimeMillis(),
         val isRechecking: Boolean = false,
+        val lastCheckedAtMs: Long? = null,
+        val selectedTier: PassTier = PassTier.DAILY
+    ) : PaymentVerificationState()
+
+    data class PendingBackgroundReview(
+        val utr: String,
+        val message: String,
+        val submittedAtMs: Long = System.currentTimeMillis(),
+        val selectedTier: PassTier = PassTier.DAILY,
+        val isRechecking: Boolean = false,
         val lastCheckedAtMs: Long? = null
     ) : PaymentVerificationState()
 
@@ -113,6 +123,15 @@ class PaymentVerificationRepository(
         const val FIRESTORE_READ_TIMEOUT_MS = 10_000L
         const val FIRESTORE_WRITE_TIMEOUT_MS = 15_000L
         const val PENDING_VERIFICATION_TIMEOUT_MS = 120_000L
+        const val PENDING_BACKGROUND_REVIEW_MESSAGE =
+            "Payment submitted! Bank SMS delay ki wajah se verification background me chal raha hai (1\u20135 min). Dubara pay na karein."
+        private const val PREFS_PENDING_UTR = "pending_utr_persistence_prefs"
+        private const val KEY_PENDING_UTR = "pending_utr"
+        private const val KEY_PENDING_TIER_ID = "pending_tier_id"
+        private const val KEY_PENDING_SUBMITTED_AT_MS = "pending_submitted_at_ms"
+        private const val KEY_PENDING_USER_ID = "pending_user_id"
+        private const val KEY_PENDING_BG_REVIEW = "pending_bg_review"
+        private const val MAX_PERSISTED_PENDING_AGE_MS = 24L * 60L * 60L * 1000L
 
         val UTR_REGEX = Regex("^[0-9]{12}$")
 
@@ -563,7 +582,79 @@ class PaymentVerificationRepository(
     private var realtimeListener: ListenerRegistration? = null
     private var activeListeningUtr: String? = null
     private var activeVerifyJob: Job? = null
+    private var pendingTimeoutJob: Job? = null
+    @Volatile
+    private var lastContext: Context? = null
+    @Volatile
+    private var lastAutoRecheckElapsedMs: Long = 0L
     private val repoScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+
+    internal data class PersistedPendingUtr(
+        val utr: String,
+        val tier: PassTier,
+        val submittedAtMs: Long,
+        val userId: String,
+        val inBackgroundReview: Boolean
+    )
+
+    internal fun savePersistedPendingUtr(
+        context: Context,
+        utr: String,
+        tier: PassTier,
+        submittedAtMs: Long,
+        userId: String,
+        inBackgroundReview: Boolean
+    ) {
+        val appCtx = context.applicationContext
+        lastContext = appCtx
+        runCatching {
+            appCtx.getSharedPreferences(PREFS_PENDING_UTR, Context.MODE_PRIVATE)
+                .edit()
+                .putString(KEY_PENDING_UTR, utr)
+                .putString(KEY_PENDING_TIER_ID, tier.id)
+                .putLong(KEY_PENDING_SUBMITTED_AT_MS, submittedAtMs)
+                .putString(KEY_PENDING_USER_ID, userId)
+                .putBoolean(KEY_PENDING_BG_REVIEW, inBackgroundReview)
+                .apply()
+        }
+    }
+
+    internal fun loadPersistedPendingUtr(context: Context): PersistedPendingUtr? {
+        val appCtx = context.applicationContext
+        return runCatching {
+            val prefs = appCtx.getSharedPreferences(PREFS_PENDING_UTR, Context.MODE_PRIVATE)
+            val utr = prefs.getString(KEY_PENDING_UTR, null)?.trim().orEmpty()
+            if (!isValidUtr(utr)) return null
+            val submittedAt = prefs.getLong(KEY_PENDING_SUBMITTED_AT_MS, 0L)
+            val now = System.currentTimeMillis()
+            if (submittedAt <= 0L || (now - submittedAt) > MAX_PERSISTED_PENDING_AGE_MS) {
+                clearPersistedPendingUtr(appCtx)
+                return null
+            }
+            val tierId = prefs.getString(KEY_PENDING_TIER_ID, PassTier.DAILY.id)
+            val tier = PassTier.fromId(tierId) ?: PassTier.DAILY
+            val userId = prefs.getString(KEY_PENDING_USER_ID, "") ?: ""
+            val inBgReview = prefs.getBoolean(KEY_PENDING_BG_REVIEW, false) ||
+                (now - submittedAt) >= PENDING_VERIFICATION_TIMEOUT_MS
+            PersistedPendingUtr(
+                utr = utr,
+                tier = tier,
+                submittedAtMs = submittedAt,
+                userId = userId,
+                inBackgroundReview = inBgReview
+            )
+        }.getOrNull()
+    }
+
+    internal fun clearPersistedPendingUtr(context: Context?) {
+        val appCtx = (context ?: lastContext)?.applicationContext ?: return
+        runCatching {
+            appCtx.getSharedPreferences(PREFS_PENDING_UTR, Context.MODE_PRIVATE)
+                .edit()
+                .clear()
+                .apply()
+        }
+    }
 
     /**
      * Resolves the primary unique identifier for the user:
@@ -604,9 +695,12 @@ class PaymentVerificationRepository(
             return
         }
 
+        lastContext = context.applicationContext
         // Cancel any previous real-time listener and in-flight verification job
         activeVerifyJob?.cancel()
         activeVerifyJob = null
+        pendingTimeoutJob?.cancel()
+        pendingTimeoutJob = null
         cancelPendingListener()
 
         val currentUid = try {
@@ -708,6 +802,8 @@ class PaymentVerificationRepository(
                         )
                     }
                     cancelPendingListener()
+                    pendingTimeoutJob?.cancel()
+                    clearPersistedPendingUtr(context)
                     _verificationState.value = PaymentVerificationState.Success(
                         utr = utrStr,
                         amount = amountVal,
@@ -809,9 +905,28 @@ class PaymentVerificationRepository(
                     }
                 }
 
+                val submittedAtMs = System.currentTimeMillis()
+                savePersistedPendingUtr(
+                    context = context,
+                    utr = utr,
+                    tier = requiredTier,
+                    submittedAtMs = submittedAtMs,
+                    userId = userId,
+                    inBackgroundReview = false
+                )
+
                 _verificationState.value = PaymentVerificationState.Pending(
                     utr = utr,
-                    message = "UTR safely submit ho gaya. Bank SMS confirmation aate hi aapka pass apne-aap chalu ho jayega."
+                    message = "UTR safely submit ho gaya. Bank SMS confirmation aate hi aapka pass apne-aap chalu ho jayega.",
+                    submittedAtMs = submittedAtMs,
+                    selectedTier = requiredTier
+                )
+
+                schedulePendingTimeoutTransition(
+                    context = context,
+                    utr = utr,
+                    tier = requiredTier,
+                    submittedAtMs = submittedAtMs
                 )
 
                 attachRealtimePaymentListener(
@@ -835,19 +950,251 @@ class PaymentVerificationRepository(
         }
     }
 
+    private fun schedulePendingTimeoutTransition(
+        context: Context,
+        utr: String,
+        tier: PassTier,
+        submittedAtMs: Long
+    ) {
+        pendingTimeoutJob?.cancel()
+        val remainingMs = (PENDING_VERIFICATION_TIMEOUT_MS - (System.currentTimeMillis() - submittedAtMs))
+            .coerceAtLeast(0L)
+        pendingTimeoutJob = repoScope.launch {
+            if (remainingMs > 0L) {
+                kotlinx.coroutines.delay(remainingMs)
+            }
+            transitionPendingToBackgroundReview(
+                context = context,
+                utr = utr,
+                tier = tier,
+                submittedAtMs = submittedAtMs
+            )
+        }
+    }
+
     /**
-     * Forces an immediate server check for an already-submitted Pending UTR without losing
-     * the driver's pending banner or submittedAtMs timer (essential on flaky 4G or after 120s).
+     * Smoothly moves a 120s-timed-out Pending UTR into calm [PaymentVerificationState.PendingBackgroundReview]
+     * without showing any scary error or wiping the saved UTR. Keeps listener/status alive.
+     */
+    @VisibleForTesting
+    internal fun transitionPendingToBackgroundReview(
+        context: Context?,
+        utr: String,
+        tier: PassTier,
+        submittedAtMs: Long
+    ) {
+        val current = _verificationState.value
+        val activeUtr = when (current) {
+            is PaymentVerificationState.Pending -> current.utr
+            is PaymentVerificationState.PendingBackgroundReview -> current.utr
+            else -> null
+        }
+        if (activeUtr != utr) return
+
+        context?.let { ctx ->
+            val userId = resolveUserId(ctx)
+            savePersistedPendingUtr(
+                context = ctx,
+                utr = utr,
+                tier = tier,
+                submittedAtMs = submittedAtMs,
+                userId = userId,
+                inBackgroundReview = true
+            )
+        }
+        val lastChecked = (current as? PaymentVerificationState.Pending)?.lastCheckedAtMs
+            ?: (current as? PaymentVerificationState.PendingBackgroundReview)?.lastCheckedAtMs
+        _verificationState.value = PaymentVerificationState.PendingBackgroundReview(
+            utr = utr,
+            message = PENDING_BACKGROUND_REVIEW_MESSAGE,
+            submittedAtMs = submittedAtMs,
+            selectedTier = tier,
+            isRechecking = false,
+            lastCheckedAtMs = lastChecked
+        )
+    }
+
+    /**
+     * Restores any persisted Pending / PendingBackgroundReview UTR on screen open or ON_RESUME
+     * and triggers a throttled server status re-check.
+     */
+    fun restoreOrRecheckPendingOnResume(context: Context) {
+        lastContext = context.applicationContext
+        val persisted = loadPersistedPendingUtr(context)
+        val current = _verificationState.value
+        if (current is PaymentVerificationState.Idle && persisted != null) {
+            val elapsedMs = (System.currentTimeMillis() - persisted.submittedAtMs).coerceAtLeast(0L)
+            if (persisted.inBackgroundReview || elapsedMs >= PENDING_VERIFICATION_TIMEOUT_MS) {
+                _verificationState.value = PaymentVerificationState.PendingBackgroundReview(
+                    utr = persisted.utr,
+                    message = PENDING_BACKGROUND_REVIEW_MESSAGE,
+                    submittedAtMs = persisted.submittedAtMs,
+                    selectedTier = persisted.tier
+                )
+            } else {
+                _verificationState.value = PaymentVerificationState.Pending(
+                    utr = persisted.utr,
+                    message = "UTR safely submit ho gaya. Bank SMS confirmation aate hi aapka pass apne-aap chalu ho jayega.",
+                    submittedAtMs = persisted.submittedAtMs,
+                    selectedTier = persisted.tier
+                )
+                schedulePendingTimeoutTransition(
+                    context = context,
+                    utr = persisted.utr,
+                    tier = persisted.tier,
+                    submittedAtMs = persisted.submittedAtMs
+                )
+            }
+        }
+
+        val stateAfterRestore = _verificationState.value
+        val utrToRecheck: String?
+        val tierToRecheck: PassTier?
+        when (stateAfterRestore) {
+            is PaymentVerificationState.Pending -> {
+                utrToRecheck = stateAfterRestore.utr
+                tierToRecheck = stateAfterRestore.selectedTier
+            }
+            is PaymentVerificationState.PendingBackgroundReview -> {
+                utrToRecheck = stateAfterRestore.utr
+                tierToRecheck = stateAfterRestore.selectedTier
+            }
+            else -> {
+                utrToRecheck = null
+                tierToRecheck = null
+            }
+        }
+        if (utrToRecheck != null && tierToRecheck != null) {
+            val nowElapsed = android.os.SystemClock.elapsedRealtime()
+            if (lastAutoRecheckElapsedMs == 0L || (nowElapsed - lastAutoRecheckElapsedMs) >= 5_000L) {
+                lastAutoRecheckElapsedMs = nowElapsed
+                recheckPendingStatus(context, utrToRecheck, tierToRecheck)
+            }
+        }
+    }
+
+    /**
+     * Silent background re-check executed when the user returns to HomeScreen so a delayed bank SMS
+     * approved in the background unlocks the pass and shows a confirmation Toast cleanly.
+     */
+    suspend fun checkPersistedPendingSilentlyForHome(context: Context): PassTier? = withContext(Dispatchers.IO) {
+        lastContext = context.applicationContext
+        val persisted = loadPersistedPendingUtr(context) ?: return@withContext null
+        val currentUid = try {
+            FirebaseAuth.getInstance().currentUser?.uid
+        } catch (_: Exception) {
+            null
+        } ?: return@withContext null
+        val userId = resolveUserId(context).takeIf { it.isNotBlank() } ?: return@withContext null
+        if (!isNetworkAvailable(context) || FirebaseApp.getApps(context).isEmpty()) {
+            return@withContext null
+        }
+
+        return@withContext try {
+            val pendingDocRef = firestore.collection(COLL_PENDING_VERIFICATIONS).document(persisted.utr)
+            val snap = withTimeoutOrNull(FIRESTORE_READ_TIMEOUT_MS) {
+                try {
+                    pendingDocRef.get(Source.SERVER).await()
+                } catch (_: Exception) {
+                    pendingDocRef.get().await()
+                }
+            }
+            if (snap != null && snap.exists()) {
+                val isUsed = snap.getBoolean("isUsed") ?: false
+                val status = snap.getString("status") ?: ""
+                val amount = snap.getLong("amount") ?: persisted.tier.effectivePriceInInr().toLong()
+                val claimedBy = snap.getString("claimedByUserId")
+                val docOwnerId = snap.getString("uid")
+                val docTierId = snap.getString("passTier")
+                val resolvedTierId = snap.getString("resolvedPassTier")
+                val autoAdjustedFromRaw = snap.get("autoAdjustedFromRequestedTier")
+
+                when (evaluateUtrSnapshot(status, isUsed, claimedBy, docOwnerId, userId, currentUid)) {
+                    UtrSnapshotDecision.VERIFIED_READY_TO_CLAIM -> {
+                        val claimResult = executeSuspendClaimTransaction(
+                            cleanUtr = persisted.utr,
+                            preferredTier = persisted.tier,
+                            context = context
+                        )
+                        if (claimResult is PassManager.VerificationResult.Success) {
+                            clearPersistedPendingUtr(context)
+                            return@withContext claimResult.passTier
+                        }
+                    }
+                    UtrSnapshotDecision.APPROVED_ALREADY_APPLIED -> {
+                        val (serverTier, _) = LicenseManager.refreshUserPassStatusFromServer(context)
+                        val resolution = resolveApprovedSnapshot(
+                            amount = amount,
+                            resolvedPassTierId = resolvedTierId,
+                            docPassTierId = docTierId,
+                            autoAdjustedFromRaw = autoAdjustedFromRaw,
+                            requestedTier = persisted.tier,
+                            serverTier = serverTier
+                        )
+                        clearPersistedPendingUtr(context)
+                        return@withContext resolution?.passTier ?: serverTier ?: persisted.tier
+                    }
+                    UtrSnapshotDecision.ALREADY_CLAIMED_BY_OTHER -> {
+                        clearPersistedPendingUtr(context)
+                    }
+                    UtrSnapshotDecision.REJECTED -> {
+                        val rawErr = snap.getString("errorMessage")
+                        val errCode = snap.getString("errorCode")
+                        val decision = classifyVerificationRejection(rawErr, errCode)
+                        if (decision.isTerminal) {
+                            clearPersistedPendingUtr(context)
+                        }
+                    }
+                    UtrSnapshotDecision.PENDING -> Unit
+                }
+            }
+
+            // Fallback check directly on users/{uid}
+            val (serverTier, serverExpiry) = LicenseManager.refreshUserPassStatusFromServer(context)
+            val now = LicenseManager.getCurrentServerTimeMs()
+            if (serverTier != null && serverExpiry > now &&
+                (serverTier == persisted.tier || (persisted.tier.isProPass && serverTier.isProPass))
+            ) {
+                clearPersistedPendingUtr(context)
+                return@withContext serverTier
+            }
+            null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.d(TAG, "Silent home pending recheck skipped: ${e.message}")
+            null
+        }
+    }
+
+    /**
+     * Forces an immediate server check for an already-submitted Pending or PendingBackgroundReview UTR
+     * without losing the driver's pending banner or submittedAtMs timer (essential on flaky 4G or after 120s).
      */
     fun recheckPendingStatus(
         context: Context,
         rawUtr: String,
         selectedTier: PassTier
     ) {
+        lastContext = context.applicationContext
         val utr = rawUtr.trim()
         if (!isValidUtr(utr)) return
-        val currentPending = _verificationState.value as? PaymentVerificationState.Pending ?: return
-        if (currentPending.isRechecking) return
+        val currentState = _verificationState.value
+        val isPending = currentState is PaymentVerificationState.Pending
+        val isBgReview = currentState is PaymentVerificationState.PendingBackgroundReview
+        if (!isPending && !isBgReview) return
+
+        val currentlyRechecking = when (currentState) {
+            is PaymentVerificationState.Pending -> currentState.isRechecking
+            is PaymentVerificationState.PendingBackgroundReview -> currentState.isRechecking
+            else -> false
+        }
+        val submittedAtMs = when (currentState) {
+            is PaymentVerificationState.Pending -> currentState.submittedAtMs
+            is PaymentVerificationState.PendingBackgroundReview -> currentState.submittedAtMs
+            else -> System.currentTimeMillis()
+        }
+        if (currentlyRechecking) return
 
         val currentUid = try {
             FirebaseAuth.getInstance().currentUser?.uid
@@ -857,17 +1204,50 @@ class PaymentVerificationRepository(
         val userId = resolveUserId(context)
         if (currentUid.isNullOrBlank() || userId.isBlank()) return
 
+        fun emitPendingOrBgReview(
+            isRecheckingFlag: Boolean,
+            msg: String,
+            checkedAt: Long? = null
+        ) {
+            val latest = _verificationState.value
+            if (latest !is PaymentVerificationState.Pending &&
+                latest !is PaymentVerificationState.PendingBackgroundReview
+            ) {
+                return
+            }
+            val elapsedMs = (System.currentTimeMillis() - submittedAtMs).coerceAtLeast(0L)
+            if (latest is PaymentVerificationState.PendingBackgroundReview || elapsedMs >= PENDING_VERIFICATION_TIMEOUT_MS) {
+                _verificationState.value = PaymentVerificationState.PendingBackgroundReview(
+                    utr = utr,
+                    message = msg,
+                    submittedAtMs = submittedAtMs,
+                    selectedTier = selectedTier,
+                    isRechecking = isRecheckingFlag,
+                    lastCheckedAtMs = checkedAt ?: (latest as? PaymentVerificationState.PendingBackgroundReview)?.lastCheckedAtMs
+                )
+            } else {
+                _verificationState.value = PaymentVerificationState.Pending(
+                    utr = utr,
+                    message = msg,
+                    submittedAtMs = submittedAtMs,
+                    isRechecking = isRecheckingFlag,
+                    lastCheckedAtMs = checkedAt ?: (latest as? PaymentVerificationState.Pending)?.lastCheckedAtMs,
+                    selectedTier = selectedTier
+                )
+            }
+        }
+
         if (!isNetworkAvailable(context)) {
-            _verificationState.value = currentPending.copy(
-                isRechecking = false,
-                message = "Internet band hai — 4G/Wi-Fi ON karke 'Status Dobara Check Karein' dabayein."
+            emitPendingOrBgReview(
+                isRecheckingFlag = false,
+                msg = if (isBgReview) PENDING_BACKGROUND_REVIEW_MESSAGE else "Internet band hai — 4G/Wi-Fi ON karke 'Check Status Now' dabayein."
             )
             return
         }
 
-        _verificationState.value = currentPending.copy(
-            isRechecking = true,
-            message = "Server se latest bank SMS status check ho raha hai..."
+        emitPendingOrBgReview(
+            isRecheckingFlag = true,
+            msg = "Server se latest bank SMS status check ho raha hai..."
         )
 
         repoScope.launch {
@@ -882,11 +1262,10 @@ class PaymentVerificationRepository(
                 }
 
                 if (snap == null) {
-                    val latest = _verificationState.value as? PaymentVerificationState.Pending ?: return@launch
-                    _verificationState.value = latest.copy(
-                        isRechecking = false,
-                        lastCheckedAtMs = System.currentTimeMillis(),
-                        message = "4G slow hai — server respond nahi kar paya. Aapka UTR safe hai, thodi der baad dobara check karein."
+                    emitPendingOrBgReview(
+                        isRecheckingFlag = false,
+                        msg = if (isBgReview) PENDING_BACKGROUND_REVIEW_MESSAGE else "4G slow hai — server respond nahi kar paya. Aapka UTR safe hai, thodi der baad dobara check karein.",
+                        checkedAt = System.currentTimeMillis()
                     )
                     return@launch
                 }
@@ -916,6 +1295,8 @@ class PaymentVerificationRepository(
                         }
                         UtrSnapshotDecision.APPROVED_ALREADY_APPLIED -> {
                             cancelPendingListener()
+                            pendingTimeoutJob?.cancel()
+                            clearPersistedPendingUtr(context)
                             val (serverTier, serverExpiry) = LicenseManager.refreshUserPassStatusFromServer(context)
                             val resolution = resolveApprovedSnapshot(
                                 amount = amount,
@@ -951,6 +1332,8 @@ class PaymentVerificationRepository(
                         }
                         UtrSnapshotDecision.ALREADY_CLAIMED_BY_OTHER -> {
                             cancelPendingListener()
+                            pendingTimeoutJob?.cancel()
+                            clearPersistedPendingUtr(context)
                             _verificationState.value = PaymentVerificationState.Error(
                                 message = "This UTR ($utr) has already been claimed on another account.",
                                 canRetry = false,
@@ -963,6 +1346,9 @@ class PaymentVerificationRepository(
                                 ?: "Payment verification for UTR $utr was rejected."
                             val errCode = snap.getString("errorCode")
                             val decision = classifyVerificationRejection(rawErr, errCode)
+                            if (decision.isTerminal) {
+                                clearPersistedPendingUtr(context)
+                            }
                             applyRejectionDecision(utr, decision)
                             return@launch
                         }
@@ -977,6 +1363,8 @@ class PaymentVerificationRepository(
                     (serverTier == selectedTier || (selectedTier.isProPass && serverTier.isProPass))
                 ) {
                     cancelPendingListener()
+                    pendingTimeoutJob?.cancel()
+                    clearPersistedPendingUtr(context)
                     val amt = selectedTier.effectivePriceInInr().toLong()
                     _verificationState.value = PaymentVerificationState.Success(
                         utr = utr,
@@ -991,11 +1379,14 @@ class PaymentVerificationRepository(
                 }
 
                 // Still pending: reassure user and ensure live listener is attached
-                val latest = _verificationState.value as? PaymentVerificationState.Pending ?: return@launch
-                _verificationState.value = latest.copy(
-                    isRechecking = false,
-                    lastCheckedAtMs = System.currentTimeMillis(),
-                    message = "Server check complete — bank SMS abhi receive nahi hua hai. Aapka UTR safely saved hai; confirmation aate hi pass apne-aap chalu ho jayega."
+                emitPendingOrBgReview(
+                    isRecheckingFlag = false,
+                    msg = if (isBgReview || (System.currentTimeMillis() - submittedAtMs) >= PENDING_VERIFICATION_TIMEOUT_MS) {
+                        PENDING_BACKGROUND_REVIEW_MESSAGE
+                    } else {
+                        "Server check complete — bank SMS abhi receive nahi hua hai. Aapka UTR safely saved hai; confirmation aate hi pass apne-aap chalu ho jayega."
+                    },
+                    checkedAt = System.currentTimeMillis()
                 )
                 if (realtimeListener == null) {
                     attachRealtimePaymentListener(
@@ -1010,11 +1401,10 @@ class PaymentVerificationRepository(
                 throw e
             } catch (e: Exception) {
                 Log.w(TAG, "recheckPendingStatus failed for $utr: ${e.message}")
-                val latest = _verificationState.value as? PaymentVerificationState.Pending ?: return@launch
-                _verificationState.value = latest.copy(
-                    isRechecking = false,
-                    lastCheckedAtMs = System.currentTimeMillis(),
-                    message = "Network error aaya — 4G check karke thodi der baad dobara check karein. Aapka UTR safe hai."
+                emitPendingOrBgReview(
+                    isRecheckingFlag = false,
+                    msg = if (isBgReview) PENDING_BACKGROUND_REVIEW_MESSAGE else "Network error aaya — 4G check karke thodi der baad dobara check karein. Aapka UTR safe hai.",
+                    checkedAt = System.currentTimeMillis()
                 )
             }
         }
@@ -1442,6 +1832,8 @@ class PaymentVerificationRepository(
                     }
                     UtrSnapshotDecision.APPROVED_ALREADY_APPLIED -> {
                         cancelPendingListener()
+                        pendingTimeoutJob?.cancel()
+                        clearPersistedPendingUtr(context)
                         repoScope.launch {
                             val (serverTier, serverExpiry) = LicenseManager.refreshUserPassStatusFromServer(context)
                             val resolution = resolveApprovedSnapshot(
@@ -1496,9 +1888,14 @@ class PaymentVerificationRepository(
                             ?: "Payment verification for UTR $utr was rejected."
                         val errCode = snapshot.getString("errorCode")
                         val decision = classifyVerificationRejection(rawErr, errCode)
+                        if (decision.isTerminal) {
+                            clearPersistedPendingUtr(context)
+                        }
                         applyRejectionDecision(utr, decision)
                     }
                     UtrSnapshotDecision.ALREADY_CLAIMED_BY_OTHER -> {
+                        pendingTimeoutJob?.cancel()
+                        clearPersistedPendingUtr(context)
                         _verificationState.value = PaymentVerificationState.Error(
                             message = "This UTR ($utr) has already been claimed on another account.",
                             canRetry = false,
@@ -1516,7 +1913,8 @@ class PaymentVerificationRepository(
      * Applies a classified rejection decision consistently across both the Action Queue claim path
      * and the `pending_verifications/{utr}` snapshot listener:
      * - Non-terminal pending decisions (e.g., `PAYMENT_NOT_RECEIVED_YET`) keep the real-time
-     *   listener alive and maintain `PaymentVerificationState.Pending` with the waiting message.
+     *   listener alive and maintain `PaymentVerificationState.Pending` (or `PendingBackgroundReview`)
+     *   with the waiting message.
      * - Terminal rejections (e.g., `UTR_ALREADY_USED`, `AMOUNT_MISMATCH`, untrusted signature)
      *   immediately cancel the active listener and emit `PaymentVerificationState.Error`.
      */
@@ -1526,14 +1924,21 @@ class PaymentVerificationRepository(
         decision: VerificationRejectionDecision
     ) {
         if (!decision.isTerminal && decision.isStillPending) {
-            _verificationState.value = PaymentVerificationState.Pending(
-                utr = utr,
-                message = decision.message
-            )
+            val existing = _verificationState.value
+            if (existing is PaymentVerificationState.PendingBackgroundReview) {
+                _verificationState.value = existing.copy(isRechecking = false)
+            } else {
+                _verificationState.value = PaymentVerificationState.Pending(
+                    utr = utr,
+                    message = decision.message
+                )
+            }
             return
         }
         if (decision.isTerminal) {
+            pendingTimeoutJob?.cancel()
             cancelPendingListener()
+            clearPersistedPendingUtr(lastContext)
         }
         _verificationState.value = PaymentVerificationState.Error(
             message = decision.message,
@@ -1614,6 +2019,8 @@ class PaymentVerificationRepository(
             }
 
             cancelPendingListener()
+            pendingTimeoutJob?.cancel()
+            clearPersistedPendingUtr(context)
 
             _verificationState.value = PaymentVerificationState.Success(
                 utr = utr,
@@ -1637,7 +2044,7 @@ class PaymentVerificationRepository(
     }
 
     /**
-     * Detaches any active Firestore real-time listener and cancels in-flight verification jobs.
+     * Detaches any active Firestore real-time listener without clearing persisted background review state.
      */
     fun cancelPendingListener() {
         realtimeListener?.remove()
@@ -1647,11 +2054,18 @@ class PaymentVerificationRepository(
 
     /**
      * Resets verification state back to Idle.
+     * Pass [clearPersisted] = true when the user explicitly chooses "UTR Badlein" / Cancel.
      */
-    fun resetState() {
+    @JvmOverloads
+    fun resetState(clearPersisted: Boolean = false) {
         activeVerifyJob?.cancel()
         activeVerifyJob = null
+        pendingTimeoutJob?.cancel()
+        pendingTimeoutJob = null
         cancelPendingListener()
+        if (clearPersisted) {
+            clearPersistedPendingUtr(lastContext)
+        }
         _verificationState.value = PaymentVerificationState.Idle
     }
 }

@@ -1470,6 +1470,9 @@ fun EarnFreePointsCard(
     val context = LocalContext.current
     val isAdLoading by RewardedAdManager.isLoadingState.collectAsState()
     val isAdNoFill by RewardedAdManager.isNoFillState.collectAsState()
+    val isAdFailed by RewardedAdManager.isAdFailedState.collectAsState()
+    val adErrorMessage by RewardedAdManager.lastErrorMessage.collectAsState()
+    val hasFailure = (isAdNoFill || isAdFailed) && !isAdLoading && !RewardedAdManager.isAdLoaded()
 
     val handleEarnPointsClick: () -> Unit = {
         if (!isLoggedIn) {
@@ -1493,7 +1496,7 @@ fun EarnFreePointsCard(
                     RewardedAdManager.getUnavailableMessage(),
                     Toast.LENGTH_SHORT
                 ).show()
-                RewardedAdManager.loadAd(context)
+                RewardedAdManager.forceRetryLoadAd(context)
             }
         }
     }
@@ -1562,13 +1565,13 @@ fun EarnFreePointsCard(
                 }
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
-                    text = if (isAdNoFill && !isAdLoading && !RewardedAdManager.isAdLoaded()) {
-                        RewardedAdManager.NO_FILL_USER_MESSAGE
+                    text = if (hasFailure) {
+                        adErrorMessage ?: RewardedAdManager.NO_FILL_USER_MESSAGE
                     } else {
                         "Chhota video ad dekh kar turant +5 Points paayein"
                     },
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = if (hasFailure) Color(0xFFB45309) else MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
 
@@ -1596,7 +1599,7 @@ fun EarnFreePointsCard(
                     Text(
                         text = when {
                             isAdLoading && !RewardedAdManager.isAdLoaded() -> "Load Ho Raha..."
-                            isAdNoFill && !RewardedAdManager.isAdLoaded() -> "Retry"
+                            hasFailure -> "Retry"
                             else -> "Ad Dekhein"
                         },
                         maxLines = 1,

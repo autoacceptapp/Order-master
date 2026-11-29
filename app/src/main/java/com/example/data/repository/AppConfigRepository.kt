@@ -1,6 +1,7 @@
 package com.example.data.repository
 
 import android.content.Context
+import android.os.SystemClock
 import android.util.Log
 import androidx.annotation.VisibleForTesting
 import com.example.DeviceUtils
@@ -10,13 +11,18 @@ import com.google.firebase.FirebaseApp
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.ListenerRegistration
+import com.google.firebase.firestore.Source
 import java.util.Locale
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 
 /**
@@ -571,6 +577,79 @@ object AppConfigRepository {
 
         awaitClose {
             listener?.remove()
+        }
+    }
+
+    const val FORCE_REFRESH_COOLDOWN_MS = 10 * 60 * 1000L
+    private const val FORCE_REFRESH_TIMEOUT_MS = 8_000L
+
+    private val forceRefreshLock = Any()
+
+    @Volatile
+    private var lastForceRefreshElapsedMs: Long = 0L
+
+    @VisibleForTesting
+    internal var forceRefreshOverrideForTesting: (suspend () -> AppConfig?)? = null
+
+    @VisibleForTesting
+    internal fun resetForceRefreshCooldownForTesting() {
+        synchronized(forceRefreshLock) {
+            lastForceRefreshElapsedMs = 0L
+        }
+        forceRefreshOverrideForTesting = null
+    }
+
+    /**
+     * Forces a fresh cloud fetch of `admin_settings/app_config` from Firestore `Source.SERVER`,
+     * guarded by a strict 10-minute cooldown to avoid excessive reads during sustained parse misses.
+     */
+    suspend fun forceRefreshFromCloud(
+        forceBypassCooldown: Boolean = false,
+        nowElapsedMs: Long = SystemClock.elapsedRealtime()
+    ): AppConfig? {
+        val shouldProceed = synchronized(forceRefreshLock) {
+            if (!forceBypassCooldown && lastForceRefreshElapsedMs > 0L) {
+                val elapsed = nowElapsedMs - lastForceRefreshElapsedMs
+                if (elapsed in 0L until FORCE_REFRESH_COOLDOWN_MS) {
+                    return@synchronized false
+                }
+            }
+            lastForceRefreshElapsedMs = nowElapsedMs
+            true
+        }
+        if (!shouldProceed) {
+            Log.d(TAG, "forceRefreshFromCloud skipped: 10-minute cooldown active.")
+            return null
+        }
+
+        val testOverride = forceRefreshOverrideForTesting
+        if (testOverride != null) {
+            return runCatching { testOverride() }
+                .onFailure { Log.w(TAG, "Test override forceRefreshFromCloud failed: ${it.message}") }
+                .getOrNull()
+        }
+
+        if (!isFirebaseReady()) {
+            Log.w(TAG, "forceRefreshFromCloud skipped: FirebaseApp is not ready.")
+            return null
+        }
+
+        return withContext(Dispatchers.IO) {
+            withTimeoutOrNull(FORCE_REFRESH_TIMEOUT_MS) {
+                try {
+                    val firestore = FirebaseFirestore.getInstance()
+                    val snap = firestore.collection(COLL_ADMIN_SETTINGS)
+                        .document(DOC_APP_CONFIG)
+                        .get(Source.SERVER)
+                        .await()
+                    val refreshed = applyAppConfigFromSnapshot(snap)
+                    Log.i(TAG, "forceRefreshFromCloud succeeded: minVersion=${refreshed.minSupportedVersionCode}, latestVersion=${refreshed.latestVersionCode}")
+                    refreshed
+                } catch (t: Throwable) {
+                    Log.w(TAG, "forceRefreshFromCloud failed: ${t.message}")
+                    null
+                }
+            }
         }
     }
 

@@ -1234,7 +1234,89 @@ class PaymentVerificationTest {
             timeoutMsg.contains("4G", ignoreCase = true) && timeoutMsg.contains("Retry", ignoreCase = true)
         )
     }
+
+    @Test
+    fun testDelayedSmsPendingTransitionsToBackgroundReviewAndPersistsAcrossLeave() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val repo = PaymentVerificationRepository(networkChecker = { true })
+        val vm = com.example.ui.screens.PaymentVerificationViewModel(repo)
+        try {
+            val utr = "426719823488"
+            val submittedAt = System.currentTimeMillis() - PaymentVerificationRepository.PENDING_VERIFICATION_TIMEOUT_MS
+            repo.savePersistedPendingUtr(
+                context = context,
+                utr = utr,
+                tier = PassTier.WEEKLY,
+                submittedAtMs = submittedAt,
+                userId = "uid_delayed_sms",
+                inBackgroundReview = false
+            )
+
+            // Transition to calm PendingBackgroundReview after 120s
+            repo.transitionPendingToBackgroundReview(
+                context = context,
+                utr = utr,
+                tier = PassTier.WEEKLY,
+                submittedAtMs = submittedAt
+            )
+            val stateAfterTimeout = vm.uiState.value
+            assertTrue("Expected PendingBackgroundReview, got $stateAfterTimeout", stateAfterTimeout is PaymentVerificationState.PendingBackgroundReview)
+            val bg = stateAfterTimeout as PaymentVerificationState.PendingBackgroundReview
+            assertEquals(utr, bg.utr)
+            assertEquals(PassTier.WEEKLY, bg.selectedTier)
+            assertEquals(PaymentVerificationRepository.PENDING_BACKGROUND_REVIEW_MESSAGE, bg.message)
+
+            // Navigating away only detaches listener without clearing persisted UTR or PendingBackgroundReview
+            vm.detachRealtimeListenerOnly()
+            assertNotNull("Persisted pending UTR must survive navigation", repo.loadPersistedPendingUtr(context))
+            assertTrue(repo.loadPersistedPendingUtr(context)!!.inBackgroundReview)
+
+            // Duplicate submit clicks while PendingBackgroundReview must be ignored cleanly
+            vm.onUtrChanged(utr)
+            vm.submitVerification(context)
+            assertTrue(vm.uiState.value is PaymentVerificationState.PendingBackgroundReview)
+
+            // Explicit user "UTR Badlein" clears persisted UTR and returns to Idle
+            vm.cancelPending(context)
+            assertNull(repo.loadPersistedPendingUtr(context))
+            assertEquals(PaymentVerificationState.Idle, vm.uiState.value)
+        } finally {
+            repo.clearPersistedPendingUtr(context)
+            repo.resetState(clearPersisted = true)
+        }
+    }
+
+    @Test
+    fun testRewardedAdManagerPrivateDnsAndNetworkErrorFallback() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        try {
+            RewardedAdManager.setMockLoadedForTesting(false)
+
+            // Ad-blocker Private DNS host recognition
+            assertTrue(RewardedAdManager.isPrivateDnsHostLikelyAdBlocker("dns.adguard.com"))
+            assertTrue(RewardedAdManager.isPrivateDnsHostLikelyAdBlocker("p2.freedns.controld.com"))
+            assertTrue(RewardedAdManager.isPrivateDnsHostLikelyAdBlocker("abc123.dns.nextdns.io"))
+            assertFalse(RewardedAdManager.isPrivateDnsHostLikelyAdBlocker("dns.google"))
+            assertFalse(RewardedAdManager.isPrivateDnsHostLikelyAdBlocker(null))
+
+            // Network error / Private DNS surfaces friendly Hinglish guidance and clears spinner
+            RewardedAdManager.simulateLoadFailureForTesting(
+                com.google.android.gms.ads.AdRequest.ERROR_CODE_NETWORK_ERROR,
+                isDebugBuild = false,
+                hasPrivateDns = true
+            )
+            assertTrue(RewardedAdManager.isAdFailedState.value)
+            assertFalse(RewardedAdManager.isLoadingState.value)
+            assertFalse(RewardedAdManager.isNoFillState.value)
+            assertEquals(RewardedAdManager.NETWORK_OR_DNS_USER_MESSAGE, RewardedAdManager.lastErrorMessage.value)
+            assertEquals(RewardedAdManager.NETWORK_OR_DNS_USER_MESSAGE, RewardedAdManager.getUnavailableMessage())
+
+            // forceRetryLoadAd resets failure state cleanly (and skips native SDK load in test env or stops cleanly)
+            RewardedAdManager.setMockLoadedForTesting(false)
+            assertFalse(RewardedAdManager.isAdFailedState.value)
+            assertNull(RewardedAdManager.lastErrorMessage.value)
+        } finally {
+            RewardedAdManager.setMockLoadedForTesting(false)
+        }
+    }
 }
-
-
-

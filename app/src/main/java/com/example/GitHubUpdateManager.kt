@@ -2,6 +2,7 @@ package com.example
 
 import android.content.Context
 import android.util.Log
+import androidx.annotation.VisibleForTesting
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -47,17 +48,31 @@ object GitHubUpdateManager {
     private const val GITHUB_OWNER = "autoacceptapp"
     private const val GITHUB_REPO = "Order-master"
     const val LATEST_RELEASE_API_URL = "https://api.github.com/repos/$GITHUB_OWNER/$GITHUB_REPO/releases/latest"
+    const val LATEST_RELEASE_WEB_URL = "https://github.com/$GITHUB_OWNER/$GITHUB_REPO/releases/latest"
 
     internal const val PREFS_NAME = "github_update_prefs"
     private const val KEY_AUTO_UPDATE_ENABLED = "key_auto_update_enabled"
     private const val KEY_SKIPPED_VERSION = "key_skipped_version"
     private const val KEY_LAST_CHECK_TIME = "key_last_check_time"
+    private const val KEY_LAST_ETAG = "key_last_etag"
+    private const val KEY_LAST_MODIFIED = "key_last_modified"
     private const val KEY_CACHED_VERSION = "key_cached_version"
     private const val KEY_CACHED_VERSION_CODE = "key_cached_version_code"
     private const val KEY_CACHED_RELEASE_NOTES = "key_cached_release_notes"
     private const val KEY_CACHED_DOWNLOAD_URL = "key_cached_download_url"
     internal const val KEY_CACHED_APK_FILENAME = "key_cached_apk_filename"
     private const val KEY_CACHED_ASSET_SIZE = "key_cached_asset_size"
+
+    @VisibleForTesting
+    internal data class HttpTestResponse(
+        val code: Int,
+        val body: String = "",
+        val headers: Map<String, String> = emptyMap(),
+        val finalUrl: String? = null
+    )
+
+    @VisibleForTesting
+    internal var httpTestInterceptor: ((url: String, method: String, requestHeaders: Map<String, String>) -> HttpTestResponse?)? = null
 
     // 15 minutes throttle window to prevent aggressive GitHub API rate limiting
     const val CHECK_THROTTLE_WINDOW_MS = 15 * 60 * 1000L
@@ -170,16 +185,77 @@ object GitHubUpdateManager {
 
         var connection: HttpURLConnection? = null
         try {
-            val url = URL(LATEST_RELEASE_API_URL)
-            connection = (url.openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = 15000
-                readTimeout = 20000
-                setRequestProperty("Accept", "application/vnd.github.v3+json")
-                setRequestProperty("User-Agent", "OrderMaster-Android-Updater/$currentVersion (code $currentVersionCode)")
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val savedEtag = prefs.getString(KEY_LAST_ETAG, "")?.trim().orEmpty()
+            val savedLastModified = prefs.getString(KEY_LAST_MODIFIED, "")?.trim().orEmpty()
+            val requestHeaders = buildMap<String, String> {
+                put("Accept", "application/vnd.github.v3+json")
+                put("User-Agent", "OrderMaster-Android-Updater/$currentVersion (code $currentVersionCode)")
+                if (savedEtag.isNotEmpty()) put("If-None-Match", savedEtag)
+                if (savedLastModified.isNotEmpty()) put("If-Modified-Since", savedLastModified)
             }
 
-            val responseCode = connection.responseCode
+            val interceptor = httpTestInterceptor
+            val responseCode: Int
+            val responseJson: String
+            val responseEtag: String?
+            val responseLastModified: String?
+            val errorBodyText: String?
+
+            if (interceptor != null) {
+                val mocked = interceptor(LATEST_RELEASE_API_URL, "GET", requestHeaders)
+                    ?: HttpTestResponse(code = HttpURLConnection.HTTP_INTERNAL_ERROR)
+                responseCode = mocked.code
+                responseJson = mocked.body
+                responseEtag = mocked.headers.entries.firstOrNull { it.key.equals("ETag", ignoreCase = true) }?.value
+                responseLastModified = mocked.headers.entries.firstOrNull { it.key.equals("Last-Modified", ignoreCase = true) }?.value
+                errorBodyText = mocked.body.takeIf { it.isNotBlank() }
+            } else {
+                val url = URL(LATEST_RELEASE_API_URL)
+                connection = (url.openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = 15000
+                    readTimeout = 20000
+                    requestHeaders.forEach { (k, v) -> setRequestProperty(k, v) }
+                }
+                responseCode = connection.responseCode
+                responseEtag = connection.getHeaderField("ETag")
+                responseLastModified = connection.getHeaderField("Last-Modified")
+                if (responseCode == HttpURLConnection.HTTP_OK) {
+                    responseJson = BufferedReader(InputStreamReader(connection.inputStream)).use { it.readText() }
+                    errorBodyText = null
+                } else {
+                    responseJson = ""
+                    errorBodyText = connection.errorStream?.bufferedReader()?.use { it.readText() }
+                }
+            }
+
+            if (responseCode == HttpURLConnection.HTTP_NOT_MODIFIED) {
+                saveLastCheckTime(context)
+                val cached = getCachedUpdateAvailable(context, currentVersionCode, currentVersion)
+                val skippedVersion = getSkippedVersion(context)
+                if (cached != null && (ignoreSkipped || !cached.latestVersion.equals(skippedVersion, ignoreCase = true))) {
+                    _updateState.value = cached
+                    _isDialogVisible.value = true
+                    return@withContext cached
+                }
+                val noUpdate = UpdateResult.NoUpdate(currentVersion)
+                _updateState.value = noUpdate
+                _isDialogVisible.value = false
+                return@withContext noUpdate
+            }
+
+            if (responseCode == HttpURLConnection.HTTP_FORBIDDEN || responseCode == 429) {
+                Log.w(TAG, "GitHub API rate limit hit (HTTP $responseCode). Switching to cached/HEAD-redirect fallback.")
+                return@withContext handleRateLimitedFallback(
+                    context = context,
+                    currentVersion = currentVersion,
+                    currentVersionCode = currentVersionCode,
+                    ignoreSkipped = ignoreSkipped,
+                    notifySystem = notifySystem
+                )
+            }
+
             if (responseCode == HttpURLConnection.HTTP_NOT_FOUND) {
                 val noUpdate = UpdateResult.NoUpdate(currentVersion)
                 _updateState.value = noUpdate
@@ -190,14 +266,14 @@ object GitHubUpdateManager {
             }
 
             if (responseCode != HttpURLConnection.HTTP_OK) {
-                val errorStream = connection.errorStream
-                val errorMsg = errorStream?.bufferedReader()?.use { it.readText() } ?: "HTTP $responseCode"
+                val errorMsg = errorBodyText ?: "HTTP $responseCode"
                 val err = UpdateResult.Error("GitHub API returned HTTP $responseCode: $errorMsg")
                 _updateState.value = err
                 return@withContext err
             }
 
-            val responseJson = BufferedReader(InputStreamReader(connection.inputStream)).use { it.readText() }
+            saveConditionalHeaders(context, responseEtag, responseLastModified)
+
             val json = JSONObject(responseJson)
 
             val tagName = json.optString("tag_name", "").trim()
@@ -334,6 +410,149 @@ object GitHubUpdateManager {
             return@withContext err
         } finally {
             connection?.disconnect()
+        }
+    }
+
+    private fun saveConditionalHeaders(context: Context, etag: String?, lastModified: String?) {
+        val editor = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+        if (!etag.isNullOrBlank()) {
+            editor.putString(KEY_LAST_ETAG, etag.trim())
+        }
+        if (!lastModified.isNullOrBlank()) {
+            editor.putString(KEY_LAST_MODIFIED, lastModified.trim())
+        }
+        editor.apply()
+    }
+
+    internal fun parseTagFromReleaseRedirectUrl(urlOrLocation: String?): String? {
+        if (urlOrLocation.isNullOrBlank()) return null
+        val match = Regex("""/releases/tag/([^/?#]+)""").find(urlOrLocation.trim())
+        return match?.groupValues?.getOrNull(1)?.trim()?.takeIf { it.isNotEmpty() }
+    }
+
+    private fun handleRateLimitedFallback(
+        context: Context,
+        currentVersion: String,
+        currentVersionCode: Int,
+        ignoreSkipped: Boolean,
+        notifySystem: Boolean
+    ): UpdateResult {
+        saveLastCheckTime(context)
+        val skippedVersion = getSkippedVersion(context)
+
+        // Try lightweight HEAD / redirect check against github.com/releases/latest first
+        val redirectTag = fetchLatestTagViaRedirect(currentVersion, currentVersionCode)
+        if (!redirectTag.isNullOrBlank()) {
+            val latestCode = parseVersionCode(redirectTag, null)
+            val hasExplicitBuild = hasExplicitBuildNumber(redirectTag, null)
+            val isNewer = if (hasExplicitBuild && latestCode > 0) {
+                when {
+                    latestCode > currentVersionCode -> true
+                    latestCode < currentVersionCode -> false
+                    else -> isVersionNewer(redirectTag, currentVersion, currentVersionCode)
+                }
+            } else {
+                VersionUtils.isUpdateAvailable(currentVersion, redirectTag) ||
+                    (latestCode > 0 && latestCode > currentVersionCode) ||
+                    isVersionNewer(redirectTag, currentVersion, currentVersionCode)
+            }
+
+            if (!isNewer) {
+                clearCachedUpdate(context)
+                _isDialogVisible.value = false
+                val noUpdate = UpdateResult.NoUpdate(currentVersion)
+                _updateState.value = noUpdate
+                return noUpdate
+            }
+
+            if (!ignoreSkipped && skippedVersion.equals(redirectTag, ignoreCase = true)) {
+                _isDialogVisible.value = false
+                val noUpdate = UpdateResult.NoUpdate(currentVersion)
+                _updateState.value = noUpdate
+                return noUpdate
+            }
+
+            val updateAvailable = UpdateResult.UpdateAvailable(
+                latestVersion = redirectTag,
+                latestVersionCode = latestCode,
+                releaseNotes = "New update $redirectTag is ready to download.",
+                downloadUrl = resolveFallbackDownloadUrl(redirectTag),
+                apkFileName = resolveFallbackApkFileName()
+            )
+            cacheUpdateAvailable(context, updateAvailable)
+            _updateState.value = updateAvailable
+            _isDialogVisible.value = true
+            if (notifySystem) {
+                UpdateNotificationManager.showUpdateAvailableNotification(
+                    context = context,
+                    latestVersion = redirectTag,
+                    releaseNotes = updateAvailable.releaseNotes
+                )
+            }
+            return updateAvailable
+        }
+
+        // Fall back silently to any valid cached update without showing a rate-limit error
+        val cached = getCachedUpdateAvailable(context, currentVersionCode, currentVersion)
+        if (cached != null && (ignoreSkipped || !cached.latestVersion.equals(skippedVersion, ignoreCase = true))) {
+            _updateState.value = cached
+            _isDialogVisible.value = true
+            return cached
+        }
+
+        val noUpdate = UpdateResult.NoUpdate(currentVersion)
+        _updateState.value = noUpdate
+        _isDialogVisible.value = false
+        return noUpdate
+    }
+
+    private fun fetchLatestTagViaRedirect(currentVersion: String, currentVersionCode: Int): String? {
+        val headers = mapOf(
+            "User-Agent" to "OrderMaster-Android-Updater/$currentVersion (code $currentVersionCode)"
+        )
+        val interceptor = httpTestInterceptor
+        if (interceptor != null) {
+            val res = interceptor(LATEST_RELEASE_WEB_URL, "HEAD", headers)
+            val loc = res?.headers?.entries?.firstOrNull { it.key.equals("Location", ignoreCase = true) }?.value
+            return parseTagFromReleaseRedirectUrl(loc ?: res?.finalUrl)
+        }
+
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = (URL(LATEST_RELEASE_WEB_URL).openConnection() as HttpURLConnection).apply {
+                requestMethod = "HEAD"
+                instanceFollowRedirects = false
+                connectTimeout = 10000
+                readTimeout = 10000
+                headers.forEach { (k, v) -> setRequestProperty(k, v) }
+            }
+            val code = conn.responseCode
+            val location = conn.getHeaderField("Location")
+            parseTagFromReleaseRedirectUrl(location) ?: run {
+                if (code !in 300..399) {
+                    conn.disconnect()
+                    val getConn = (URL(LATEST_RELEASE_WEB_URL).openConnection() as HttpURLConnection).apply {
+                        requestMethod = "GET"
+                        instanceFollowRedirects = true
+                        connectTimeout = 10000
+                        readTimeout = 10000
+                        headers.forEach { (k, v) -> setRequestProperty(k, v) }
+                    }
+                    try {
+                        getConn.responseCode
+                        parseTagFromReleaseRedirectUrl(getConn.url?.toString())
+                    } finally {
+                        getConn.disconnect()
+                    }
+                } else {
+                    null
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "HEAD/redirect fallback failed: ${e.message}")
+            null
+        } finally {
+            conn?.disconnect()
         }
     }
 

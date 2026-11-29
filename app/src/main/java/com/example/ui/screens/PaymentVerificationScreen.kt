@@ -52,6 +52,7 @@ import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.ErrorOutline
@@ -120,6 +121,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.GlobalAdminManager
 import com.example.LicenseManager
@@ -168,6 +172,7 @@ fun PaymentVerificationScreen(
     }
 
     LaunchedEffect(Unit) {
+        viewModel.onScreenResumed(context)
         val (upi, name) = com.example.data.PaymentVerificationRepository.fetchPaymentConfig(context)
         merchantVpa = upi
         if (name.isNotBlank()) {
@@ -175,14 +180,22 @@ fun PaymentVerificationScreen(
         }
     }
 
-    DisposableEffect(Unit) {
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                viewModel.onScreenResumed(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
-            viewModel.cancelPending()
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            viewModel.detachRealtimeListenerOnly()
         }
     }
 
     BackHandler {
-        viewModel.cancelPending()
+        viewModel.detachRealtimeListenerOnly()
         onNavigateBack()
     }
 
@@ -198,7 +211,7 @@ fun PaymentVerificationScreen(
                 navigationIcon = {
                     IconButton(
                         onClick = {
-                            viewModel.cancelPending()
+                            viewModel.detachRealtimeListenerOnly()
                             onNavigateBack()
                         },
                         modifier = Modifier.testTag("verify_back_button")
@@ -288,7 +301,20 @@ fun PaymentVerificationScreen(
                     PendingVerificationBanner(
                         pendingState = pending,
                         onRecheck = { viewModel.recheckPendingStatus(context) },
-                        onCancel = { viewModel.cancelPending() }
+                        onCancel = { viewModel.cancelPending(context) },
+                        onTimeoutReached = { viewModel.onPendingTimeoutReached(context) }
+                    )
+                }
+            }
+
+            // 2b. Delayed-SMS Self-Healing Background Review Card
+            if (uiState is PaymentVerificationState.PendingBackgroundReview) {
+                val bgState = uiState as PaymentVerificationState.PendingBackgroundReview
+                item {
+                    PendingBackgroundReviewCard(
+                        state = bgState,
+                        onCheckStatus = { viewModel.recheckPendingStatus(context) },
+                        onChangeUtr = { viewModel.cancelPending(context) }
                     )
                 }
             }
@@ -312,8 +338,10 @@ fun PaymentVerificationScreen(
                 }
             }
 
-            // 4. Pass Tier Selector Chip Row (Visible only when payment system is active)
-            if (isPaymentSystemActive && uiState !is PaymentVerificationState.Success) {
+            // 4. Pass Tier Selector Chip Row (Hidden during active Pending / Background Review so user cannot double-pay)
+            val isPendingTracking = uiState is PaymentVerificationState.Pending ||
+                uiState is PaymentVerificationState.PendingBackgroundReview
+            if (isPaymentSystemActive && uiState !is PaymentVerificationState.Success && !isPendingTracking) {
                 item {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
@@ -441,6 +469,10 @@ fun PaymentVerificationScreen(
                 }
 
                 // 7. How Verification Works (Informational Guide)
+                item {
+                    VerificationExplainerCard()
+                }
+            } else if (isPaymentSystemActive && isPendingTracking) {
                 item {
                     VerificationExplainerCard()
                 }
@@ -947,17 +979,26 @@ private fun UtrInputCard(
 private fun PendingVerificationBanner(
     pendingState: PaymentVerificationState.Pending,
     onRecheck: () -> Unit,
-    onCancel: () -> Unit
+    onCancel: () -> Unit,
+    onTimeoutReached: () -> Unit
 ) {
     var elapsedSeconds by remember(pendingState.utr, pendingState.submittedAtMs) {
         mutableLongStateOf(
             ((System.currentTimeMillis() - pendingState.submittedAtMs) / 1000L).coerceAtLeast(0L)
         )
     }
+    var didNotifyTimeout by remember(pendingState.utr, pendingState.submittedAtMs) {
+        mutableStateOf(false)
+    }
 
     LaunchedEffect(pendingState.utr, pendingState.submittedAtMs) {
         while (true) {
             elapsedSeconds = ((System.currentTimeMillis() - pendingState.submittedAtMs) / 1000L).coerceAtLeast(0L)
+            if (elapsedSeconds >= 120L && !didNotifyTimeout) {
+                didNotifyTimeout = true
+                onTimeoutReached()
+                break
+            }
             delay(1000L)
         }
     }
@@ -1156,12 +1197,12 @@ private fun PendingVerificationBanner(
                     } else {
                         Icon(
                             imageVector = Icons.Default.Refresh,
-                            contentDescription = "Status Dobara Check Karein",
+                            contentDescription = "Check Status Now",
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = "Status Check Karein",
+                            text = "Check Status Now",
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -1172,6 +1213,193 @@ private fun PendingVerificationBanner(
                 TextButton(
                     onClick = onCancel,
                     colors = ButtonDefaults.textButtonColors(contentColor = Color(0xFFB45309)),
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text(
+                        text = "UTR Badlein",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Calm, reassuring card displayed once the 120s live window transitions into self-healing
+ * background verification (`PendingBackgroundReview`) so captains never worry or double-pay.
+ */
+@Composable
+private fun PendingBackgroundReviewCard(
+    state: PaymentVerificationState.PendingBackgroundReview,
+    onCheckStatus: () -> Unit,
+    onChangeUtr: () -> Unit
+) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("pending_background_review_card"),
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = PrimaryEmerald.copy(alpha = 0.09f)
+        ),
+        border = BorderStroke(1.5.dp, PrimaryEmerald.copy(alpha = 0.55f))
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = PrimaryEmerald.copy(alpha = 0.16f),
+                    modifier = Modifier.size(44.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        if (state.isRechecking) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(22.dp),
+                                color = PrimaryEmerald,
+                                strokeWidth = 2.5.dp
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Default.CloudDone,
+                                contentDescription = "Background verification active",
+                                tint = PrimaryEmerald,
+                                modifier = Modifier.size(24.dp)
+                            )
+                        }
+                    }
+                }
+
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "Verification Background Me Hai",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = PrimaryEmerald
+                        ) {
+                            Text(
+                                text = "SAFE",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = Color.White
+                                ),
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(2.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "UTR: ${state.utr}",
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = PrimaryEmerald
+                        )
+                        Text(
+                            text = state.selectedTier.title,
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.9f),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = state.message,
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            lineHeight = 17.sp
+                        ),
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = "• Screen ya app band karne par bhi UTR safe rehta hai — Home screen kholte hi pass apne-aap active ho jayega.",
+                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Button(
+                    onClick = onCheckStatus,
+                    enabled = !state.isRechecking,
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = PrimaryEmerald),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("recheck_pending_utr_button")
+                ) {
+                    if (state.isRechecking) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = Color.White
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Checking...", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    } else {
+                        Icon(
+                            imageVector = Icons.Default.Refresh,
+                            contentDescription = "Check Status Now",
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "Check Status Now",
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                TextButton(
+                    onClick = onChangeUtr,
+                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurfaceVariant),
                     modifier = Modifier.heightIn(min = 48.dp)
                 ) {
                     Text(
