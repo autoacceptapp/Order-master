@@ -45,7 +45,6 @@ jobs:
         with:
           distribution: 'temurin'
           java-version: '17'
-          cache: 'gradle'
 
       # Step 3: Set up Gradle
       - name: Set up Gradle Build Tool
@@ -281,13 +280,7 @@ jobs:
             GRADLE_TASK="assembleRelease"
           fi
 
-          if command -v gradle >/dev/null 2>&1; then
-            echo "Using pre-installed Gradle CLI ($(gradle --version | head -n 3 | tr '\n' ' '))"
-            gradle "${GRADLE_TASK}" --stacktrace
-          else
-            echo "Falling back to Gradle Wrapper..."
-            ./gradlew "${GRADLE_TASK}" --stacktrace
-          fi
+          ./gradlew "$GRADLE_TASK" --refresh-dependencies --stacktrace
 
       # Step 9: Verify and Locate Generated APKs
       - name: Verify Generated APK Outputs
