@@ -105,7 +105,9 @@ import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.CardGiftcard
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.SupportAgent
 import com.example.data.PaymentVerificationRepository
 import com.example.data.PaymentVerificationState
 import com.example.ui.OrderMasterViewModel
@@ -124,6 +126,7 @@ fun HomeScreen(
     onTriggerGoogleSignIn: () -> Unit = {},
     onNavigateToSubscription: () -> Unit = {},
     onNavigateToPaymentVerification: () -> Unit = {},
+    onNavigateToHelpSupport: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -439,6 +442,13 @@ fun HomeScreen(
         )
 
         // =========================================================================================
+        // COMPONENT 1.7: HELP & SUPPORT ENTRY CARD
+        // =========================================================================================
+        HomeHelpSupportCard(
+            onOpenHelpSupport = onNavigateToHelpSupport
+        )
+
+        // =========================================================================================
         // COMPONENT 2: LIVE FEED / ACTIVE MONITOR SECTION
         // =========================================================================================
         LiveFeedSection(
@@ -452,6 +462,71 @@ fun HomeScreen(
                 .fillMaxWidth()
                 .heightIn(min = 320.dp, max = 420.dp)
         )
+    }
+}
+
+@Composable
+private fun HomeHelpSupportCard(
+    onOpenHelpSupport: () -> Unit
+) {
+    Card(
+        onClick = onOpenHelpSupport,
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("home_help_support_card"),
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surface
+        ),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f))
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = PrimaryEmerald.copy(alpha = 0.14f),
+                    modifier = Modifier.size(42.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Default.SupportAgent,
+                            contentDescription = "Help & Support",
+                            tint = PrimaryEmerald,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Help & Support",
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = "Auto Health-Check, UTR / Overlay madad aur Support Ticket",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            Icon(
+                imageVector = Icons.Default.ChevronRight,
+                contentDescription = "Open Help & Support",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
     }
 }
 

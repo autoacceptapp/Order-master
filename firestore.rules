@@ -290,6 +290,20 @@ service cloud.firestore {
       allow read, write: if isAdmin();
     }
 
+    // In-App Support Tickets (Client creates OPEN tickets with optional <=280KB screenshot; Admin replies/resolves)
+    match /support_tickets/{ticketId} {
+      allow read: if isAdmin() || (isAuthenticated() && resource.data.uid == request.auth.uid);
+      allow create: if isAuthenticated() &&
+        request.resource.data.uid is string &&
+        request.resource.data.uid == request.auth.uid &&
+        request.resource.data.status == 'OPEN' &&
+        (!('screenshotBase64' in request.resource.data) ||
+          request.resource.data.screenshotBase64 == null ||
+          (request.resource.data.screenshotBase64 is string &&
+            request.resource.data.screenshotBase64.size() <= 280000));
+      allow update, delete: if isAdmin();
+    }
+
     // Fallback: Disallow all other collections by default
     match /{document=**} {
       allow read, write: if false;

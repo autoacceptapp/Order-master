@@ -34,6 +34,7 @@ import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.SupportAgent
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.outlined.CardGiftcard
 import androidx.compose.material.icons.filled.WorkspacePremium
@@ -99,6 +100,7 @@ import com.example.ui.components.GlobalBlockingOverlay
 import com.example.ui.components.GoogleSignInBottomSheet
 import com.example.ui.components.InAppMessageDialog
 import com.example.ui.screens.FilterSettingsScreen
+import com.example.ui.screens.HelpSupportScreen
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.OrderHistoryScreen
 import com.example.ui.screens.PaymentVerificationScreen
@@ -116,6 +118,7 @@ sealed class Screen(val route: String, val title: String) {
     data object ReferAndEarn : Screen("refer_and_earn", "Refer & Earn")
     data object Subscription : Screen("subscription", "Pass & Store")
     data object PaymentVerification : Screen("payment_verification", "UPI Payment Check")
+    data object HelpSupport : Screen("help_support", "Help & Support")
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -321,6 +324,7 @@ fun OrderMasterApp(
                                     Screen.ReferAndEarn.route -> "Refer & Earn"
                                     Screen.Subscription.route -> "Pass & Store"
                                     Screen.PaymentVerification.route -> "UPI Payment Check"
+                                    Screen.HelpSupport.route -> "Help & Support"
                                     else -> "Order Master"
                                 },
                                 maxLines = 1,
@@ -346,8 +350,11 @@ fun OrderMasterApp(
                                     .padding(vertical = 4.dp)
                                     .clip(RoundedCornerShape(20.dp))
                                     .clickable {
-                                        tutorialInitialStep = if (currentRoute == Screen.Filters.route) 1 else 0
-                                        showTutorialGuide = true
+                                        if (currentRoute != Screen.HelpSupport.route) {
+                                            navController.navigate(Screen.HelpSupport.route) {
+                                                launchSingleTop = true
+                                            }
+                                        }
                                     }
                                     .testTag("top_bar_help_button")
                             ) {
@@ -462,6 +469,27 @@ fun OrderMasterApp(
                                     modifier = Modifier
                                         .heightIn(min = 48.dp)
                                         .testTag("top_bar_profile_button")
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Help & Support") },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Default.SupportAgent,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary
+                                        )
+                                    },
+                                    onClick = {
+                                        showTopBarMenu = false
+                                        if (currentRoute != Screen.HelpSupport.route) {
+                                            navController.navigate(Screen.HelpSupport.route) {
+                                                launchSingleTop = true
+                                            }
+                                        }
+                                    },
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("top_bar_support_menu_button")
                                 )
                                 DropdownMenuItem(
                                     text = { Text("App Guide (3 Steps)") },
@@ -646,6 +674,11 @@ fun OrderMasterApp(
                     },
                     onNavigateToSubscription = { navController.navigate(Screen.Subscription.route) },
                     onNavigateToPaymentVerification = { navController.navigate(Screen.PaymentVerification.route) },
+                    onNavigateToHelpSupport = {
+                        navController.navigate(Screen.HelpSupport.route) {
+                            launchSingleTop = true
+                        }
+                    },
                     onOpenRestrictedSettingsGuide = { showRestrictedSettingsGuide = true },
                     onTriggerGoogleSignIn = { showGoogleSignInSheet = true }
                 )
@@ -670,6 +703,11 @@ fun OrderMasterApp(
                     },
                     onNavigateToSubscription = {
                         navController.navigate(Screen.Subscription.route)
+                    },
+                    onNavigateToHelpSupport = {
+                        navController.navigate(Screen.HelpSupport.route) {
+                            launchSingleTop = true
+                        }
                     },
                     onTriggerGoogleSignIn = { showGoogleSignInSheet = true }
                 )
@@ -711,6 +749,11 @@ fun OrderMasterApp(
                         navController.navigate(Screen.Home.route) {
                             popUpTo(Screen.Home.route) { inclusive = false }
                         }
+                    },
+                    onNavigateToHelpSupport = {
+                        navController.navigate(Screen.HelpSupport.route) {
+                            launchSingleTop = true
+                        }
                     }
                 )
             }
@@ -719,6 +762,21 @@ fun OrderMasterApp(
                 ReferAndEarnScreen(
                     onNavigateBack = { navController.popBackStack() },
                     showTopBar = false
+                )
+            }
+
+            composable(Screen.HelpSupport.route) {
+                HelpSupportScreen(
+                    onNavigateToSubscription = {
+                        navController.navigate(Screen.Subscription.route) {
+                            launchSingleTop = true
+                        }
+                    },
+                    onNavigateToPaymentVerification = {
+                        navController.navigate(Screen.PaymentVerification.route) {
+                            launchSingleTop = true
+                        }
+                    }
                 )
             }
 

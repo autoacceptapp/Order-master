@@ -63,6 +63,8 @@ import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.QrCode
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.SupportAgent
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.WorkspacePremium
 import androidx.compose.material3.Button
@@ -146,6 +148,7 @@ import com.example.ui.theme.PrimaryEmerald
 fun PaymentVerificationScreen(
     onNavigateBack: () -> Unit,
     onVerificationSuccess: () -> Unit = onNavigateBack,
+    onNavigateToHelpSupport: () -> Unit = {},
     initialTier: PassTier? = null,
     viewModel: PaymentVerificationViewModel = viewModel(),
     modifier: Modifier = Modifier
@@ -241,6 +244,18 @@ fun PaymentVerificationScreen(
                     }
                 },
                 actions = {
+                    IconButton(
+                        onClick = onNavigateToHelpSupport,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("payment_help_support_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Outlined.HelpOutline,
+                            contentDescription = "Help & Support",
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    }
                     Surface(
                         shape = RoundedCornerShape(10.dp),
                         color = PrimaryEmerald.copy(alpha = 0.12f),
@@ -477,6 +492,73 @@ fun PaymentVerificationScreen(
                     VerificationExplainerCard()
                 }
             }
+
+            // 8. Help & Support Card
+            item {
+                PaymentHelpSupportCard(onOpenHelpSupport = onNavigateToHelpSupport)
+            }
+        }
+    }
+}
+
+@Composable
+private fun PaymentHelpSupportCard(
+    onOpenHelpSupport: () -> Unit
+) {
+    OutlinedCard(
+        onClick = onOpenHelpSupport,
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("payment_help_support_card"),
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.outlinedCardColors(
+            containerColor = MaterialTheme.colorScheme.surface
+        ),
+        border = BorderStroke(1.dp, PrimaryEmerald.copy(alpha = 0.4f))
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = PrimaryEmerald.copy(alpha = 0.14f),
+                    modifier = Modifier.size(40.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Default.SupportAgent,
+                            contentDescription = "Help & Support",
+                            tint = PrimaryEmerald,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Payment / UTR Madad Chahiye?",
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
+                    )
+                    Text(
+                        text = "Live UTR status check karein ya screenshot ke sath Support Ticket bhejein",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            Icon(
+                imageVector = Icons.Default.ChevronRight,
+                contentDescription = "Open Help & Support",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
     }
 }

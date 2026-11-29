@@ -80,6 +80,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.ui.res.painterResource
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.Logout
+import androidx.compose.material.icons.filled.SupportAgent
 import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.launch
 import com.example.ui.OrderMasterViewModel
@@ -93,6 +94,7 @@ fun ProfileScreen(
     viewModel: OrderMasterViewModel,
     onNavigateToReferAndEarn: () -> Unit = {},
     onNavigateToSubscription: () -> Unit = {},
+    onNavigateToHelpSupport: () -> Unit = {},
     onTriggerGoogleSignIn: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -710,6 +712,67 @@ fun ProfileScreen(
                     Icon(
                         imageVector = Icons.Default.ChevronRight,
                         contentDescription = "Open Refer & Earn",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+
+        // 3. Help & Support Card
+        item {
+            Card(
+                onClick = onNavigateToHelpSupport,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("profile_help_support_card"),
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surface
+                ),
+                border = CardDefaults.outlinedCardBorder()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(18.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(CircleShape)
+                                .background(PrimaryEmerald.copy(alpha = 0.14f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.SupportAgent,
+                                contentDescription = "Help & Support",
+                                tint = PrimaryEmerald,
+                                modifier = Modifier.size(24.dp)
+                            )
+                        }
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = "Help & Support",
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "Auto Health-Check, Smart Hinglish Reply aur Support Ticket",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    Icon(
+                        imageVector = Icons.Default.ChevronRight,
+                        contentDescription = "Open Help & Support",
                         tint = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
