@@ -731,4 +731,156 @@ class PlatformHardeningTest {
             LicenseManager.resetStateForTesting(context)
         }
     }
+
+    @Test
+    fun `rapido service tap jitter stays within bounds and physical screen and randomizes press duration`() {
+        val buttonBounds = android.graphics.Rect(400, 1800, 680, 1900)
+        // Edge tap near left-top corner of button with extreme negative jitter must clamp inside bounds
+        val (clampedMinX, clampedMinY) = RapidoAccessibilityService.computeJitteredTapCoordinates(
+            x = 402f,
+            y = 1802f,
+            bounds = buttonBounds,
+            screenWidth = 1080f,
+            screenHeight = 2400f,
+            jitterX = -50f,
+            jitterY = -50f
+        )
+        assertEquals(400f, clampedMinX)
+        assertEquals(1800f, clampedMinY)
+
+        // Edge tap near right-bottom corner of button & screen edge with extreme positive jitter must clamp safely
+        val (clampedMaxX, clampedMaxY) = RapidoAccessibilityService.computeJitteredTapCoordinates(
+            x = 1078f,
+            y = 2398f,
+            bounds = android.graphics.Rect(1000, 2300, 1100, 2420),
+            screenWidth = 1080f,
+            screenHeight = 2400f,
+            jitterX = 50f,
+            jitterY = 50f
+        )
+        assertEquals(1079f, clampedMaxX)
+        assertEquals(2399f, clampedMaxY)
+
+        // Null bounds still clamps cleanly within physical screen
+        val (screenClampedX, screenClampedY) = RapidoAccessibilityService.computeJitteredTapCoordinates(
+            x = 2f,
+            y = 2398f,
+            bounds = null,
+            screenWidth = 1080f,
+            screenHeight = 2400f,
+            jitterX = -8f,
+            jitterY = 8f
+        )
+        assertEquals(0f, screenClampedX)
+        assertEquals(2399f, screenClampedY)
+
+        // Tap durations must always fall within human-like 55..105ms range
+        val sampledDurations = (1..40).map { RapidoAccessibilityService.randomTapDurationMs() }
+        assertTrue(sampledDurations.all { it in RapidoAccessibilityService.MIN_TAP_DURATION_MS..RapidoAccessibilityService.MAX_TAP_DURATION_MS })
+        assertTrue("Expected randomized tap durations across 40 samples", sampledDurations.toSet().size > 1)
+    }
+
+    @Test
+    fun `hardware id manager detects cloned or dual space environments safely and leaves primary user intact`() {
+        // Primary profile (/data/user/0, UID 10245, user serial 0) -> false
+        assertFalse(
+            HardwareIdManager.evaluateClonedEnvironmentSignals(
+                filesDirPath = "/data/user/0/com.aistudio.smarttext.wkjm/files",
+                callingUid = 10245,
+                userSerialNumber = 0L
+            )
+        )
+        // Robolectric / standard runtime environment returns false without crashing
+        assertFalse(HardwareIdManager.isRunningInClonedEnvironment(context))
+
+        // Secondary Android user UID (999 * 100_000 + 10245) -> true
+        assertTrue(
+            HardwareIdManager.evaluateClonedEnvironmentSignals(
+                filesDirPath = "/data/user/0/com.aistudio.smarttext.wkjm/files",
+                callingUid = 99910245,
+                userSerialNumber = 0L
+            )
+        )
+        // Secondary UserManager serial number != 0 -> true
+        assertTrue(
+            HardwareIdManager.evaluateClonedEnvironmentSignals(
+                filesDirPath = "/data/user/0/com.aistudio.smarttext.wkjm/files",
+                callingUid = 10245,
+                userSerialNumber = 10L
+            )
+        )
+        // Cloner / Dual Space paths -> true
+        listOf(
+            "/data/user/999/com.aistudio.smarttext.wkjm/files",
+            "/data/user/10/com.aistudio.smarttext.wkjm/files",
+            "/data/data/com.parallel.space.pro/virtual/0/com.aistudio.smarttext.wkjm/files",
+            "/data/user/0/com.lbe.parallel.intl/files",
+            "/data/user/0/com.dkplugin.clone/files"
+        ).forEach { clonerPath ->
+            assertTrue(
+                "Expected cloner detection for path $clonerPath",
+                HardwareIdManager.evaluateClonedEnvironmentSignals(
+                    filesDirPath = clonerPath,
+                    callingUid = 10245,
+                    userSerialNumber = 0L
+                )
+            )
+        }
+    }
+
+    @Test
+    fun `license manager blocks free trial in cloned environments while keeping paid pro pass active`() {
+        try {
+            LicenseManager.resetStateForTesting(context)
+            LicenseManager.clonedEnvironmentOverrideForTesting = true
+
+            val now = System.currentTimeMillis()
+
+            // 1. Cached Free Trial in cloned environment MUST be blocked with Expired + friendly message
+            LicenseManager.saveAuthoritativeLicensingCache(
+                context = context,
+                passTier = null,
+                passExpiry = 0L,
+                trialClaimed = now - 10_000L,
+                trialExpiry = now + 86_400_000L,
+                trialUsed = true
+            )
+            LicenseManager.refreshAccessStatus(context)
+            val cachedBlockedStatus = LicenseManager.accessStatus.value
+            assertTrue("Expected Expired when trial runs in cloner, got $cachedBlockedStatus", cachedBlockedStatus is AccessStatus.Expired)
+            assertEquals(
+                LicenseManager.CLONED_ENV_TRIAL_BLOCKED_MESSAGE,
+                (cachedBlockedStatus as AccessStatus.Expired).message
+            )
+
+            // 2. Live Free Trial state in cloned environment MUST also remain blocked
+            LicenseManager.setLicensingForTesting(
+                passTier = null,
+                passExpiry = 0L,
+                trialClaimed = now - 10_000L,
+                trialExpiry = now + 86_400_000L,
+                trialUsed = true
+            )
+            val liveBlockedStatus = LicenseManager.accessStatus.value
+            assertTrue(liveBlockedStatus is AccessStatus.Expired)
+            assertEquals(
+                LicenseManager.CLONED_ENV_TRIAL_BLOCKED_MESSAGE,
+                (liveBlockedStatus as AccessStatus.Expired).message
+            )
+
+            // 3. Paid Pro Pass users MUST NEVER be blocked even if cloner check triggers
+            LicenseManager.setLicensingForTesting(
+                passTier = PassTier.MONTHLY,
+                passExpiry = now + 86_400_000L,
+                trialClaimed = now - 200_000_000L,
+                trialExpiry = now - 100_000_000L,
+                trialUsed = true
+            )
+            val paidStatus = LicenseManager.accessStatus.value
+            assertTrue("Paid Pro Pass must NEVER be blocked in cloned env, got $paidStatus", paidStatus is AccessStatus.PassActive)
+            assertEquals(PassTier.MONTHLY, (paidStatus as AccessStatus.PassActive).passTier)
+        } finally {
+            LicenseManager.resetStateForTesting(context)
+        }
+    }
 }

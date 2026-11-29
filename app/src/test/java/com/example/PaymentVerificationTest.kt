@@ -1319,4 +1319,47 @@ class PaymentVerificationTest {
             RewardedAdManager.setMockLoadedForTesting(false)
         }
     }
+
+    @Test
+    fun testQrCodeGeneratorAppendsOptionalTransactionRefAndCapsAt35Chars() {
+        val baseUri = QrCodeGenerator.getUpiUriString(
+            vpa = "ordermaster@okhdfcbank",
+            name = "Order Master",
+            amount = 49.0,
+            note = "Pass Weekly"
+        )
+        assertFalse("Legacy 4-arg call must not append empty tr=", baseUri.contains("&tr="))
+        assertTrue(baseUri.startsWith("upi://pay?pa=ordermaster@okhdfcbank"))
+        assertTrue(baseUri.contains("&am=49.00"))
+
+        val withBlankRef = QrCodeGenerator.getUpiUriString(
+            vpa = "ordermaster@okhdfcbank",
+            name = "Order Master",
+            amount = 49.0,
+            note = "Pass Weekly",
+            transactionRef = "   "
+        )
+        assertFalse("Blank transactionRef must not emit &tr=", withBlankRef.contains("&tr="))
+
+        val withValidRef = QrCodeGenerator.getUpiUriString(
+            vpa = "ordermaster@okhdfcbank",
+            name = "Order Master",
+            amount = 49.0,
+            note = "Pass Weekly",
+            transactionRef = "OM_abc123_1732840000"
+        )
+        assertTrue(withValidRef.endsWith("&tr=OM_abc123_1732840000"))
+
+        val overLongRef = "OM_" + "X".repeat(60)
+        val withCappedRef = QrCodeGenerator.getUpiUriString(
+            vpa = "ordermaster@okhdfcbank",
+            name = "Order Master",
+            amount = 49.0,
+            note = "Pass Weekly",
+            transactionRef = overLongRef
+        )
+        val extractedTr = withCappedRef.substringAfter("&tr=")
+        assertEquals(35, extractedTr.length)
+        assertEquals(overLongRef.take(35), extractedTr)
+    }
 }

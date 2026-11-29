@@ -28,6 +28,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import com.example.data.repository.AppConfigRepository
 import kotlin.coroutines.resume
+import kotlin.random.Random
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -98,6 +99,47 @@ open class RapidoAccessibilityService : AccessibilityService() {
         const val FREE_MODE_MAX_ACCEPT_DELAY_MS = 2000L
         const val PRO_MODE_MIN_ACCEPT_DELAY_MS = 300L
         const val PRO_MODE_MAX_ACCEPT_DELAY_MS = 5000L
+        const val TAP_JITTER_MAX_PX = 8f
+        const val MIN_TAP_DURATION_MS = 55L
+        const val MAX_TAP_DURATION_MS = 105L
+
+        @androidx.annotation.VisibleForTesting
+        internal fun randomTapDurationMs(): Long =
+            Random.nextLong(MIN_TAP_DURATION_MS, MAX_TAP_DURATION_MS + 1L)
+
+        @androidx.annotation.VisibleForTesting
+        internal fun computeJitteredTapCoordinates(
+            x: Float,
+            y: Float,
+            bounds: Rect?,
+            screenWidth: Float,
+            screenHeight: Float,
+            jitterX: Float = ((Random.nextFloat() * 2f) - 1f) * TAP_JITTER_MAX_PX,
+            jitterY: Float = ((Random.nextFloat() * 2f) - 1f) * TAP_JITTER_MAX_PX
+        ): Pair<Float, Float> {
+            val maxScreenX = (screenWidth - 1f).coerceAtLeast(0f)
+            val maxScreenY = (screenHeight - 1f).coerceAtLeast(0f)
+
+            val minX: Float
+            val maxX: Float
+            val minY: Float
+            val maxY: Float
+            if (bounds != null && !bounds.isEmpty && bounds.width() > 0 && bounds.height() > 0) {
+                minX = bounds.left.toFloat().coerceIn(0f, maxScreenX)
+                maxX = (bounds.right - 1).toFloat().coerceAtLeast(bounds.left.toFloat()).coerceIn(minX, maxScreenX)
+                minY = bounds.top.toFloat().coerceIn(0f, maxScreenY)
+                maxY = (bounds.bottom - 1).toFloat().coerceAtLeast(bounds.top.toFloat()).coerceIn(minY, maxScreenY)
+            } else {
+                minX = 0f
+                maxX = maxScreenX
+                minY = 0f
+                maxY = maxScreenY
+            }
+
+            val finalX = (x + jitterX).coerceIn(minX, maxX)
+            val finalY = (y + jitterY).coerceIn(minY, maxY)
+            return finalX to finalY
+        }
 
         @androidx.annotation.VisibleForTesting
         fun isOfferProcessedForTesting(service: RapidoAccessibilityService, offerId: String): Boolean {
@@ -1722,7 +1764,7 @@ open class RapidoAccessibilityService : AccessibilityService() {
 
                 bringTargetAppToForeground()
                 delay(250L)
-                clicked = dispatchTapAtCoordinates(tapX, tapY)
+                clicked = dispatchTapAtCoordinates(tapX, tapY, cardBounds)
                 Log.i(TAG, "executeCardRejectClick: coordinate fallback tap at ($tapX, $tapY) success=$clicked")
             }
 
@@ -2251,7 +2293,7 @@ open class RapidoAccessibilityService : AccessibilityService() {
                 }
                 clicked = try {
                     FloatingOverlayService.setTemporarilyUntouchable(true)
-                    dispatchTapAtCoordinates(tapX, tapY)
+                    dispatchTapAtCoordinates(tapX, tapY, liveCardBounds)
                 } finally {
                     FloatingOverlayService.setTemporarilyUntouchable(false)
                 }
@@ -2796,10 +2838,10 @@ open class RapidoAccessibilityService : AccessibilityService() {
             }
 
             val (screenWidth, screenHeight) = getScreenDimensionsPx()
-            val centerX = rect.centerX().toFloat().coerceIn(0f, screenWidth - 1f)
-            val centerY = rect.centerY().toFloat().coerceIn(0f, screenHeight - 1f)
+            val centerX = rect.centerX().toFloat().coerceIn(0f, (screenWidth - 1f).coerceAtLeast(0f))
+            val centerY = rect.centerY().toFloat().coerceAtLeast(0f).coerceIn(0f, (screenHeight - 1f).coerceAtLeast(0f))
 
-            dispatchTapAtCoordinates(centerX, centerY)
+            dispatchTapAtCoordinates(centerX, centerY, rect)
         } catch (e: Exception) {
             Log.e(TAG, "Error in executeAutoAcceptGesture", e)
             false
@@ -2811,7 +2853,7 @@ open class RapidoAccessibilityService : AccessibilityService() {
     }
 
     @androidx.annotation.VisibleForTesting
-    internal suspend fun dispatchTapAtCoordinates(x: Float, y: Float): Boolean {
+    internal suspend fun dispatchTapAtCoordinates(x: Float, y: Float, bounds: Rect? = null): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return false
         if (!GlobalAdminManager.canExecuteActions(this)) {
             Log.w(TAG, "dispatchTapAtCoordinates blocked: Service offline or user is banned.")
@@ -2835,6 +2877,16 @@ open class RapidoAccessibilityService : AccessibilityService() {
         }
         lastCoordinateTapTime = now
 
+        val (screenWidth, screenHeight) = getScreenDimensionsPx()
+        val (tapX, tapY) = computeJitteredTapCoordinates(
+            x = x,
+            y = y,
+            bounds = bounds,
+            screenWidth = screenWidth,
+            screenHeight = screenHeight
+        )
+        val tapDurationMs = randomTapDurationMs()
+
         // Prevent Floating Overlay Tap Interception:
         // Set FloatingOverlayService to temporarily untouchable whenever the overlay is active
         // so synthesized touch passes through to Rapido even if bounds differ.
@@ -2852,15 +2904,15 @@ open class RapidoAccessibilityService : AccessibilityService() {
                 }
                 try {
                     val clickPath = Path().apply {
-                        moveTo(x, y)
+                        moveTo(tapX, tapY)
                     }
-                    val stroke = GestureDescription.StrokeDescription(clickPath, 0L, 90L)
+                    val stroke = GestureDescription.StrokeDescription(clickPath, 0L, tapDurationMs)
                     val gesture = GestureDescription.Builder().addStroke(stroke).build()
 
                     val dispatched = dispatchGesture(gesture, object : AccessibilityService.GestureResultCallback() {
                         override fun onCompleted(gestureDescription: GestureDescription?) {
                             super.onCompleted(gestureDescription)
-                            Log.d(TAG, "dispatchTapAtCoordinates completed at ($x, $y)")
+                            Log.d(TAG, "dispatchTapAtCoordinates completed at ($tapX, $tapY) duration=${tapDurationMs}ms")
                             if (continuation.isActive) {
                                 continuation.resume(true)
                             }

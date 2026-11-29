@@ -644,13 +644,24 @@ private fun MerchantPaymentQrCard(
                 }
             }
 
-            val upiUri = remember(merchantVpa, selectedTier, effectiveAmountInr) {
+            val txRef = remember(merchantVpa, selectedTier, effectiveAmountInr) {
+                val rawUid = runCatching {
+                    com.google.firebase.auth.FirebaseAuth.getInstance().currentUser?.uid
+                }.getOrNull()
+                    ?.filter { it.isLetterOrDigit() }
+                    ?.ifEmpty { "USER" }
+                    ?: "USER"
+                "OM_${rawUid.take(6)}_${System.currentTimeMillis() / 1000}"
+            }
+
+            val upiUri = remember(merchantVpa, selectedTier, effectiveAmountInr, txRef) {
                 if (merchantVpa.isNotBlank()) {
                     QrCodeGenerator.getUpiUriString(
                         vpa = merchantVpa,
                         name = merchantName,
                         amount = effectiveAmountInr.toDouble(),
-                        note = "Pass ${selectedTier.title}"
+                        note = "Pass ${selectedTier.title}",
+                        transactionRef = txRef
                     )
                 } else {
                     ""

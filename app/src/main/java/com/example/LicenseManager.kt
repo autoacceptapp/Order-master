@@ -499,6 +499,18 @@ object LicenseManager {
     // Action Queue Firestore rate-limit cooldown: 13.5 Seconds (12s Firestore rule + 1.5s network/clock buffer)
     internal const val ACTION_RATE_LIMIT_COOLDOWN_MS = 13_500L
     internal const val ACTION_COOLDOWN_FRIENDLY_MESSAGE = "Please wait a few seconds before trying again."
+    const val CLONED_ENV_TRIAL_BLOCKED_MESSAGE =
+        "Dual App / Cloner me Free Trial allowed nahi hai. Kripya main phone profile se app chalayein."
+
+    @VisibleForTesting
+    internal var clonedEnvironmentOverrideForTesting: Boolean? = null
+
+    @VisibleForTesting
+    internal fun isTrialBlockedByClonedEnvironment(context: Context?): Boolean {
+        clonedEnvironmentOverrideForTesting?.let { return it }
+        if (context == null) return false
+        return HardwareIdManager.isRunningInClonedEnvironment(context)
+    }
 
     // Local UI Fast-Boot Licensing Cache (SharedPreferences)
     const val LICENSE_CACHE_PREFS = "LICENSE_CACHE_PREFS"
@@ -1702,6 +1714,7 @@ object LicenseManager {
         _lockedFeatures.value = emptySet()
         PassPricingConfig.resetDefaultsForTesting()
         FeatureIds.resetRatesForTesting()
+        clonedEnvironmentOverrideForTesting = null
     }
 
     fun setLastServerSyncForTesting(elapsedMs: Long, wallClockMs: Long? = null) {
@@ -2222,6 +2235,11 @@ object LicenseManager {
             return@withContext Result.failure(IllegalArgumentException("Unsupported actionType: $actionType"))
         }
 
+        if (actionType.equals("CLAIM_TRIAL", ignoreCase = true) && isTrialBlockedByClonedEnvironment(ctx)) {
+            Log.w(TAG, "Blocked CLAIM_TRIAL in cloned / dual app environment.")
+            return@withContext Result.failure(IllegalStateException(CLONED_ENV_TRIAL_BLOCKED_MESSAGE))
+        }
+
         val effectivePayload = if (actionType.equals("PURCHASE_PASS", ignoreCase = true) ||
             actionType.equals("ACTIVATE_PASS_PAYMENT", ignoreCase = true)
         ) {
@@ -2244,11 +2262,14 @@ object LicenseManager {
         val hwId = HardwareIdManager.getPermanentHardwareId(ctx)
         val db = FirebaseFirestore.getInstance()
 
+        val isTrialOrProfileAction = actionType.equals("CLAIM_TRIAL", ignoreCase = true) ||
+            actionType.equals("INIT_PROFILE", ignoreCase = true)
         val actionData = buildActionQueuePayload(
             firebaseUid = currentUser.uid,
             userEmail = currentUser.email ?: "",
             hardwareId = hwId,
-            deviceIntegrityOk = DeviceUtils.isFreeTrialAllowed(ctx),
+            deviceIntegrityOk = DeviceUtils.isFreeTrialAllowed(ctx) &&
+                !(isTrialOrProfileAction && isTrialBlockedByClonedEnvironment(ctx)),
             appSignatureSha256 = DeviceUtils.getApkSignatureSha256(ctx),
             actionType = actionType,
             payload = effectivePayload
@@ -3397,7 +3418,8 @@ object LicenseManager {
 
                 // 2. Check cached 2-Day Free Trial
                 if (cached.trialClaimed > 0L && cached.trialExpiry > now) {
-                    if (DeviceUtils.isFreeTrialAllowed(ctx)) {
+                    val blockedByCloner = isTrialBlockedByClonedEnvironment(ctx)
+                    if (!blockedByCloner && DeviceUtils.isFreeTrialAllowed(ctx)) {
                         val timeLeft = cached.trialExpiry - now
                         val formatted = formatRemainingTime(timeLeft)
                         _currentFolder.value = "trials"
@@ -3415,6 +3437,14 @@ object LicenseManager {
                         )
                         hasLoadedTrial = true
                         Log.d(TAG, "Fast UI Boot: Populated TrialActive from HMAC-verified cache while awaiting Firestore.")
+                        return
+                    } else if (blockedByCloner) {
+                        Log.w(TAG, "Fast UI Boot: Free trial blocked in cloned / Dual App environment.")
+                        _accessStatus.value = AccessStatus.Expired(
+                            isTrialUsed = true,
+                            hasHadPreviousPass = cached.passExpiry > 0L,
+                            message = CLONED_ENV_TRIAL_BLOCKED_MESSAGE
+                        )
                         return
                     } else {
                         Log.w(TAG, "Fast UI Boot: Free trial blocked due to device rooting or hardware spoofing.")
@@ -3484,7 +3514,8 @@ object LicenseManager {
         // 2. Check 2-Day Free Trial
 
         if (trialClaimed > 0L && trialExpiry > now) {
-            if (ctx == null || DeviceUtils.isFreeTrialAllowed(ctx)) {
+            val blockedByCloner = isTrialBlockedByClonedEnvironment(ctx)
+            if (!blockedByCloner && (ctx == null || DeviceUtils.isFreeTrialAllowed(ctx))) {
                 val timeLeft = trialExpiry - now
                 val formatted = formatRemainingTime(timeLeft)
                 _accessStatus.value = AccessStatus.TrialActive(
@@ -3494,12 +3525,20 @@ object LicenseManager {
                 )
                 return
             } else {
-                Log.w(TAG, "Free trial blocked: Rooted or hardware-spoofed device detected.")
+                Log.w(
+                    TAG,
+                    if (blockedByCloner) "Free trial blocked: Cloned / Dual App environment detected."
+                    else "Free trial blocked: Rooted or hardware-spoofed device detected."
+                )
                 val hasHadPreviousPass = tier != null || passExpiry > 0L
                 _accessStatus.value = AccessStatus.Expired(
                     isTrialUsed = true,
                     hasHadPreviousPass = hasHadPreviousPass,
-                    message = "Free trial is unavailable on rooted, emulated, or modified devices. Please purchase a Pass to continue."
+                    message = if (blockedByCloner) {
+                        CLONED_ENV_TRIAL_BLOCKED_MESSAGE
+                    } else {
+                        "Free trial is unavailable on rooted, emulated, or modified devices. Please purchase a Pass to continue."
+                    }
                 )
                 return
             }
@@ -3525,6 +3564,8 @@ object LicenseManager {
             "Sign in with Google to activate your 2-Day Free Trial."
         } else if (hasHadPreviousPass) {
             "Your ${tier?.title ?: "subscription"} has expired. Renew your pass to resume auto-acceptance."
+        } else if (isTrialBlockedByClonedEnvironment(ctx)) {
+            CLONED_ENV_TRIAL_BLOCKED_MESSAGE
         } else if (trialClaimed > 0L) {
             "Your 2-Day Free Trial has ended. Choose a Pass to continue enjoying high-speed auto-acceptance."
         } else {
@@ -4092,7 +4133,10 @@ object LicenseManager {
         val now = getCurrentServerTimeMs()
         val hasActiveTrialInActionDoc = serverTrialClaimedMs > 0L && serverTrialExpiryMs > now
         if (hasTrialFieldsInActionDoc || hasActiveTrialInActionDoc) {
-            if (hasActiveTrialInActionDoc && DeviceUtils.isFreeTrialAllowed(context)) {
+            if (hasActiveTrialInActionDoc &&
+                DeviceUtils.isFreeTrialAllowed(context) &&
+                !isTrialBlockedByClonedEnvironment(context)
+            ) {
                 serverTrialClaimed = serverTrialClaimedMs
                 serverTrialExpiry = serverTrialExpiryMs
                 serverTrialUsed = true

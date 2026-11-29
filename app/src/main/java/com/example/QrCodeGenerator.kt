@@ -60,7 +60,8 @@ object QrCodeGenerator {
         vpa: String,
         name: String,
         amount: Double? = null,
-        note: String? = null
+        note: String? = null,
+        transactionRef: String? = null
     ): String {
         val uriBuilder = StringBuilder("upi://pay?pa=$vpa&pn=${android.net.Uri.encode(name)}&cu=INR")
         if (amount != null && amount > 0) {
@@ -69,6 +70,10 @@ object QrCodeGenerator {
         }
         if (!note.isNullOrBlank()) {
             uriBuilder.append("&tn=${android.net.Uri.encode(note)}")
+        }
+        val cleanRef = transactionRef?.trim()
+        if (!cleanRef.isNullOrEmpty()) {
+            uriBuilder.append("&tr=${android.net.Uri.encode(cleanRef.take(35))}")
         }
         return uriBuilder.toString()
     }
