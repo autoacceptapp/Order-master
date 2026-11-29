@@ -19,8 +19,11 @@ import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.ListenerRegistration
+import com.google.firebase.firestore.Source
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -46,7 +49,9 @@ sealed class PaymentVerificationState {
     data class Pending(
         val utr: String,
         val message: String,
-        val submittedAtMs: Long = System.currentTimeMillis()
+        val submittedAtMs: Long = System.currentTimeMillis(),
+        val isRechecking: Boolean = false,
+        val lastCheckedAtMs: Long? = null
     ) : PaymentVerificationState()
 
     data class Success(
@@ -85,7 +90,8 @@ sealed class PaymentVerificationState {
  * - Never reads `received_payments/{utr}` directly from client code (Admin-only in `firestore.rules`).
  */
 class PaymentVerificationRepository(
-    customFirestore: FirebaseFirestore? = null
+    customFirestore: FirebaseFirestore? = null,
+    private val networkChecker: (Context) -> Boolean = { DeviceUtils.isNetworkAvailable(it) }
 ) {
     private val firestore: FirebaseFirestore by lazy {
         customFirestore ?: FirebaseFirestore.getInstance()
@@ -104,10 +110,31 @@ class PaymentVerificationRepository(
         private const val TAG = "PaymentVerificationRepo"
         const val COLL_PENDING_VERIFICATIONS = "pending_verifications"
         const val COLL_USERS = "users"
+        const val FIRESTORE_READ_TIMEOUT_MS = 10_000L
+        const val FIRESTORE_WRITE_TIMEOUT_MS = 15_000L
+        const val PENDING_VERIFICATION_TIMEOUT_MS = 120_000L
 
         val UTR_REGEX = Regex("^[0-9]{12}$")
 
         fun isValidUtr(utr: String): Boolean = utr.matches(UTR_REGEX)
+
+        @VisibleForTesting
+        internal fun formatNetworkErrorMessage(exception: Throwable?): String {
+            val isFirestoreUnavailable = exception is FirebaseFirestoreException &&
+                (exception.code == FirebaseFirestoreException.Code.UNAVAILABLE ||
+                    exception.code == FirebaseFirestoreException.Code.DEADLINE_EXCEEDED)
+            val msg = exception?.message.orEmpty()
+            val looksOffline = isFirestoreUnavailable ||
+                msg.contains("offline", ignoreCase = true) ||
+                msg.contains("unable to resolve host", ignoreCase = true) ||
+                msg.contains("timeout", ignoreCase = true) ||
+                msg.contains("deadline", ignoreCase = true)
+            return if (looksOffline) {
+                "Weak 4G / Internet error. Aapka UTR safe hai — achhe network me dobara Retry dabayein."
+            } else {
+                "Error submitting UTR: ${exception?.localizedMessage ?: "Unknown error"}. Please check your connection and retry."
+            }
+        }
 
         /**
          * Maps received INR payment amount to the corresponding Pass Tier via centralized PassPricingConfig.
@@ -473,7 +500,7 @@ class PaymentVerificationRepository(
     /**
      * Checks if active network connectivity is available via centralized DeviceUtils.
      */
-    fun isNetworkAvailable(context: Context): Boolean = DeviceUtils.isNetworkAvailable(context)
+    fun isNetworkAvailable(context: Context): Boolean = networkChecker(context)
 
     /**
      * Checks Firestore user profile `/users/{userId}` for active pass status using canonical fields:
@@ -535,6 +562,7 @@ class PaymentVerificationRepository(
 
     private var realtimeListener: ListenerRegistration? = null
     private var activeListeningUtr: String? = null
+    private var activeVerifyJob: Job? = null
     private val repoScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
 
     /**
@@ -576,7 +604,9 @@ class PaymentVerificationRepository(
             return
         }
 
-        // Cancel any previous real-time listener
+        // Cancel any previous real-time listener and in-flight verification job
+        activeVerifyJob?.cancel()
+        activeVerifyJob = null
         cancelPendingListener()
 
         val currentUid = try {
@@ -593,18 +623,50 @@ class PaymentVerificationRepository(
             )
             return
         }
+
+        // 3. Offline preflight guard: prevent Firestore offline-persistence .set().await() from hanging indefinitely
+        if (!isNetworkAvailable(context)) {
+            _verificationState.value = PaymentVerificationState.Error(
+                message = "Internet band hai ya network weak hai. Mobile data / 4G ON karke dobara Retry dabayein.",
+                canRetry = true,
+                utr = utr
+            )
+            return
+        }
+
         _verificationState.value = PaymentVerificationState.Loading("Checking transaction reference with payment registry...")
 
-        repoScope.launch {
+        activeVerifyJob = repoScope.launch {
             try {
                 val pendingDocRef = firestore.collection(COLL_PENDING_VERIFICATIONS).document(utr)
 
-                val pendingSnapshot = try {
-                    pendingDocRef.get().await()
-                } catch (_: Exception) {
-                    null
+                val readOutcome = withTimeoutOrNull(FIRESTORE_READ_TIMEOUT_MS) {
+                    try {
+                        Result.success<DocumentSnapshot?>(pendingDocRef.get().await())
+                    } catch (e: FirebaseFirestoreException) {
+                        if (e.code == FirebaseFirestoreException.Code.UNAVAILABLE ||
+                            e.code == FirebaseFirestoreException.Code.DEADLINE_EXCEEDED
+                        ) {
+                            throw e
+                        }
+                        Result.success<DocumentSnapshot?>(null)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        Result.success<DocumentSnapshot?>(null)
+                    }
                 }
 
+                if (readOutcome == null) {
+                    _verificationState.value = PaymentVerificationState.Error(
+                        message = "Network slow hai (4G timeout). Server se connect nahi ho paya — achhe signal me Retry dabayein.",
+                        canRetry = true,
+                        utr = utr
+                    )
+                    return@launch
+                }
+
+                val pendingSnapshot = readOutcome.getOrNull()
                 val existingSnap = pendingSnapshot?.takeIf { it.exists() }
 
                 suspend fun handleApprovedAlreadyApplied(
@@ -733,12 +795,23 @@ class PaymentVerificationRepository(
                         tier = requiredTier,
                         deviceHardwareId = deviceHardwareId
                     )
-                    pendingDocRef.set(pendingPayload).await()
+                    val writeResult = withTimeoutOrNull(FIRESTORE_WRITE_TIMEOUT_MS) {
+                        pendingDocRef.set(pendingPayload).await()
+                        true
+                    }
+                    if (writeResult == null) {
+                        _verificationState.value = PaymentVerificationState.Error(
+                            message = "4G network slow hai — UTR submit timeout ho gaya. Aapka paisa safe hai, achhe network me Retry dabayein.",
+                            canRetry = true,
+                            utr = utr
+                        )
+                        return@launch
+                    }
                 }
 
                 _verificationState.value = PaymentVerificationState.Pending(
                     utr = utr,
-                    message = "UTR submitted. Waiting for bank SMS confirmation — your pass will activate automatically once received."
+                    message = "UTR safely submit ho gaya. Bank SMS confirmation aate hi aapka pass apne-aap chalu ho jayega."
                 )
 
                 attachRealtimePaymentListener(
@@ -749,12 +822,199 @@ class PaymentVerificationRepository(
                     preferredTier = selectedTier
                 )
 
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Error querying payment registry", e)
                 _verificationState.value = PaymentVerificationState.Error(
-                    message = "Error submitting UTR: ${e.localizedMessage ?: "Unknown error"}. Please check your connection and retry.",
+                    message = formatNetworkErrorMessage(e),
                     canRetry = true,
                     utr = utr
+                )
+            }
+        }
+    }
+
+    /**
+     * Forces an immediate server check for an already-submitted Pending UTR without losing
+     * the driver's pending banner or submittedAtMs timer (essential on flaky 4G or after 120s).
+     */
+    fun recheckPendingStatus(
+        context: Context,
+        rawUtr: String,
+        selectedTier: PassTier
+    ) {
+        val utr = rawUtr.trim()
+        if (!isValidUtr(utr)) return
+        val currentPending = _verificationState.value as? PaymentVerificationState.Pending ?: return
+        if (currentPending.isRechecking) return
+
+        val currentUid = try {
+            FirebaseAuth.getInstance().currentUser?.uid
+        } catch (_: Exception) {
+            null
+        }
+        val userId = resolveUserId(context)
+        if (currentUid.isNullOrBlank() || userId.isBlank()) return
+
+        if (!isNetworkAvailable(context)) {
+            _verificationState.value = currentPending.copy(
+                isRechecking = false,
+                message = "Internet band hai — 4G/Wi-Fi ON karke 'Status Dobara Check Karein' dabayein."
+            )
+            return
+        }
+
+        _verificationState.value = currentPending.copy(
+            isRechecking = true,
+            message = "Server se latest bank SMS status check ho raha hai..."
+        )
+
+        repoScope.launch {
+            try {
+                val pendingDocRef = firestore.collection(COLL_PENDING_VERIFICATIONS).document(utr)
+                val snap = withTimeoutOrNull(FIRESTORE_READ_TIMEOUT_MS) {
+                    try {
+                        pendingDocRef.get(Source.SERVER).await()
+                    } catch (_: Exception) {
+                        pendingDocRef.get().await()
+                    }
+                }
+
+                if (snap == null) {
+                    val latest = _verificationState.value as? PaymentVerificationState.Pending ?: return@launch
+                    _verificationState.value = latest.copy(
+                        isRechecking = false,
+                        lastCheckedAtMs = System.currentTimeMillis(),
+                        message = "4G slow hai — server respond nahi kar paya. Aapka UTR safe hai, thodi der baad dobara check karein."
+                    )
+                    return@launch
+                }
+
+                if (snap.exists()) {
+                    val isUsed = snap.getBoolean("isUsed") ?: false
+                    val status = snap.getString("status") ?: ""
+                    val amount = snap.getLong("amount") ?: selectedTier.effectivePriceInInr().toLong()
+                    val claimedBy = snap.getString("claimedByUserId")
+                    val docOwnerId = snap.getString("uid")
+                    val docTierId = snap.getString("passTier")
+                    val resolvedTierId = snap.getString("resolvedPassTier")
+                    val autoAdjustedFromRaw = snap.get("autoAdjustedFromRequestedTier")
+
+                    when (evaluateUtrSnapshot(status, isUsed, claimedBy, docOwnerId, userId, currentUid)) {
+                        UtrSnapshotDecision.VERIFIED_READY_TO_CLAIM -> {
+                            executeClaimAndUnlock(
+                                context = context,
+                                utr = utr,
+                                amount = amount,
+                                userId = userId,
+                                isImmediate = false,
+                                preferredTier = selectedTier,
+                                firebaseUid = currentUid
+                            )
+                            return@launch
+                        }
+                        UtrSnapshotDecision.APPROVED_ALREADY_APPLIED -> {
+                            cancelPendingListener()
+                            val (serverTier, serverExpiry) = LicenseManager.refreshUserPassStatusFromServer(context)
+                            val resolution = resolveApprovedSnapshot(
+                                amount = amount,
+                                resolvedPassTierId = resolvedTierId,
+                                docPassTierId = docTierId,
+                                autoAdjustedFromRaw = autoAdjustedFromRaw,
+                                requestedTier = selectedTier,
+                                serverTier = serverTier
+                            )
+                            val resolvedTier = resolution?.passTier ?: selectedTier
+                            val autoAdjustedFrom = resolution?.autoAdjustedFromRequestedTier
+                            val now = LicenseManager.getCurrentServerTimeMs()
+                            val resolvedExpiry = resolveActivatedExpiryTimestamp(
+                                tier = resolvedTier,
+                                serverTier = serverTier,
+                                serverExpiry = serverExpiry,
+                                activePassExpiry = AppSettings.getPassExpiryTimestamp(context),
+                                removeAdsExpiry = LicenseManager.removeAdsExpiryMs.value,
+                                now = now
+                            )
+                            _verificationState.value = PaymentVerificationState.Success(
+                                utr = utr,
+                                amount = amount,
+                                passTier = resolvedTier,
+                                expiryTimestamp = resolvedExpiry,
+                                isImmediate = false,
+                                message = resolution?.message
+                                    ?: "Payment of ₹$amount verified successfully! ${resolvedTier.title} is now active.",
+                                resolvedPassTier = resolvedTier,
+                                autoAdjustedFromRequestedTier = autoAdjustedFrom
+                            )
+                            return@launch
+                        }
+                        UtrSnapshotDecision.ALREADY_CLAIMED_BY_OTHER -> {
+                            cancelPendingListener()
+                            _verificationState.value = PaymentVerificationState.Error(
+                                message = "This UTR ($utr) has already been claimed on another account.",
+                                canRetry = false,
+                                utr = utr
+                            )
+                            return@launch
+                        }
+                        UtrSnapshotDecision.REJECTED -> {
+                            val rawErr = snap.getString("errorMessage")
+                                ?: "Payment verification for UTR $utr was rejected."
+                            val errCode = snap.getString("errorCode")
+                            val decision = classifyVerificationRejection(rawErr, errCode)
+                            applyRejectionDecision(utr, decision)
+                            return@launch
+                        }
+                        UtrSnapshotDecision.PENDING -> Unit
+                    }
+                }
+
+                // Also refresh user pass profile directly in case Admin approved directly on users/{uid}
+                val (serverTier, serverExpiry) = LicenseManager.refreshUserPassStatusFromServer(context)
+                val now = LicenseManager.getCurrentServerTimeMs()
+                if (serverTier != null && serverExpiry > now &&
+                    (serverTier == selectedTier || (selectedTier.isProPass && serverTier.isProPass))
+                ) {
+                    cancelPendingListener()
+                    val amt = selectedTier.effectivePriceInInr().toLong()
+                    _verificationState.value = PaymentVerificationState.Success(
+                        utr = utr,
+                        amount = amt,
+                        passTier = serverTier,
+                        expiryTimestamp = serverExpiry,
+                        isImmediate = false,
+                        message = "Payment verified! ${serverTier.title} is now active.",
+                        resolvedPassTier = serverTier
+                    )
+                    return@launch
+                }
+
+                // Still pending: reassure user and ensure live listener is attached
+                val latest = _verificationState.value as? PaymentVerificationState.Pending ?: return@launch
+                _verificationState.value = latest.copy(
+                    isRechecking = false,
+                    lastCheckedAtMs = System.currentTimeMillis(),
+                    message = "Server check complete — bank SMS abhi receive nahi hua hai. Aapka UTR safely saved hai; confirmation aate hi pass apne-aap chalu ho jayega."
+                )
+                if (realtimeListener == null) {
+                    attachRealtimePaymentListener(
+                        context = context,
+                        utr = utr,
+                        userId = userId,
+                        firebaseUid = currentUid,
+                        preferredTier = selectedTier
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "recheckPendingStatus failed for $utr: ${e.message}")
+                val latest = _verificationState.value as? PaymentVerificationState.Pending ?: return@launch
+                _verificationState.value = latest.copy(
+                    isRechecking = false,
+                    lastCheckedAtMs = System.currentTimeMillis(),
+                    message = "Network error aaya — 4G check karke thodi der baad dobara check karein. Aapka UTR safe hai."
                 )
             }
         }
@@ -816,16 +1076,31 @@ class PaymentVerificationRepository(
             if (userId.isBlank()) {
                 return@withContext PassManager.VerificationResult.Error("Please sign in with Google to verify payment.")
             }
+            if (!isNetworkAvailable(context)) {
+                return@withContext PassManager.VerificationResult.Error(
+                    "Internet band hai ya network weak hai. Mobile data / 4G ON karke dobara Retry dabayein."
+                )
+            }
             val pendingDocRef = firestore.collection(COLL_PENDING_VERIFICATIONS).document(cleanUtr)
             val tier = preferredTier
 
-            val pendingSnapshot = try {
-                pendingDocRef.get().await()
-            } catch (e: Exception) {
-                Log.w(TAG, "Direct get on pending_verifications failed: ${e.message}")
-                null
+            val readOutcome = withTimeoutOrNull(FIRESTORE_READ_TIMEOUT_MS) {
+                try {
+                    Result.success<DocumentSnapshot?>(pendingDocRef.get().await())
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w(TAG, "Direct get on pending_verifications failed: ${e.message}")
+                    Result.success<DocumentSnapshot?>(null)
+                }
+            }
+            if (readOutcome == null) {
+                return@withContext PassManager.VerificationResult.Error(
+                    "Network slow hai (4G timeout). Achhe signal me dobara Retry dabayein."
+                )
             }
 
+            val pendingSnapshot = readOutcome.getOrNull()
             val existingSnap = pendingSnapshot?.takeIf { it.exists() }
 
             suspend fun completeApprovedPassResult(
@@ -914,21 +1189,30 @@ class PaymentVerificationRepository(
 
             if (pendingSnapshot == null || !pendingSnapshot.exists()) {
                 val deviceHardwareId = HardwareIdManager.getPermanentHardwareId(context)
-                try {
-                    pendingDocRef.set(
-                        buildPendingVerificationPayload(
-                            utr = cleanUtr,
-                            firebaseUid = firebaseUid,
-                            tier = tier,
-                            deviceHardwareId = deviceHardwareId
-                        )
-                    ).await()
-                } catch (e: Exception) {
-                    Log.w(TAG, "Recording pending verification ignored or suppressed: ${e.message}")
+                val wrote = withTimeoutOrNull(FIRESTORE_WRITE_TIMEOUT_MS) {
+                    try {
+                        pendingDocRef.set(
+                            buildPendingVerificationPayload(
+                                utr = cleanUtr,
+                                firebaseUid = firebaseUid,
+                                tier = tier,
+                                deviceHardwareId = deviceHardwareId
+                            )
+                        ).await()
+                        true
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Recording pending verification ignored or suppressed: ${e.message}")
+                        true
+                    }
+                }
+                if (wrote == null) {
+                    return@withContext PassManager.VerificationResult.Error(
+                        "4G network slow hai — UTR submit timeout ho gaya. Achhe network me dobara Retry dabayein."
+                    )
                 }
             }
 
-            val waitOutcome = withTimeoutOrNull(120_000L) {
+            val waitOutcome = withTimeoutOrNull(PENDING_VERIFICATION_TIMEOUT_MS) {
                 suspendCancellableCoroutine<RealtimeWaitOutcome> { continuation ->
                     var pendingListener: ListenerRegistration? = null
                     val isResumed = AtomicBoolean(false)
@@ -1038,7 +1322,7 @@ class PaymentVerificationRepository(
                 }
                 null -> {
                     PassManager.VerificationResult.NotFound(
-                        "Verification timed out after 2 minutes. Please check your UTR or try again later."
+                        "2 minute poore ho gaye — bank SMS delay ho sakta hai. Aapka UTR ($cleanUtr) safely saved hai; confirmation aate hi pass apne-aap chalu ho jayega."
                     )
                 }
             }
@@ -1353,7 +1637,7 @@ class PaymentVerificationRepository(
     }
 
     /**
-     * Detaches any active Firestore real-time listener to prevent memory leaks.
+     * Detaches any active Firestore real-time listener and cancels in-flight verification jobs.
      */
     fun cancelPendingListener() {
         realtimeListener?.remove()
@@ -1365,6 +1649,8 @@ class PaymentVerificationRepository(
      * Resets verification state back to Idle.
      */
     fun resetState() {
+        activeVerifyJob?.cancel()
+        activeVerifyJob = null
         cancelPendingListener()
         _verificationState.value = PaymentVerificationState.Idle
     }

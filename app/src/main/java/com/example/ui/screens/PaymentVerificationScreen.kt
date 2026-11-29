@@ -77,6 +77,7 @@ import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedCard
@@ -93,9 +94,11 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -149,6 +152,7 @@ fun PaymentVerificationScreen(
 
     val uiState by viewModel.uiState.collectAsState()
     val utrInput by viewModel.utrInput.collectAsState()
+    val utrInputNotice by viewModel.utrInputNotice.collectAsState()
     val selectedTier by viewModel.selectedTier.collectAsState()
     val isUtrValid by viewModel.isUtrValid.collectAsState()
     val isPaymentSystemActive by GlobalAdminManager.isPaymentSystemActive.collectAsState()
@@ -283,6 +287,7 @@ fun PaymentVerificationScreen(
                 item {
                     PendingVerificationBanner(
                         pendingState = pending,
+                        onRecheck = { viewModel.recheckPendingStatus(context) },
                         onCancel = { viewModel.cancelPending() }
                     )
                 }
@@ -404,14 +409,25 @@ fun PaymentVerificationScreen(
                     UtrInputCard(
                         utrInput = utrInput,
                         isUtrValid = isUtrValid,
+                        utrInputNotice = utrInputNotice,
                         uiState = uiState,
                         onUtrChanged = { viewModel.onUtrChanged(it) },
                         onPaste = {
                             val sysClipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                             val clipText = sysClipboard?.primaryClip?.getItemAt(0)?.text?.toString() ?: ""
                             if (clipText.isNotBlank()) {
-                                viewModel.onPasteFromClipboard(clipText)
-                                Toast.makeText(context, "Pasted reference from clipboard", Toast.LENGTH_SHORT).show()
+                                val extraction = viewModel.onPasteFromClipboard(clipText)
+                                val toastMsg = when {
+                                    extraction.noUtrFoundInPastedText ->
+                                        "SMS me 12-digit UTR nahi mila — sirf 12-digit Ref number copy karein"
+                                    extraction.extractedFromSms ->
+                                        "SMS se 12-digit UTR auto-extract ho gaya!"
+                                    extraction.digits.isNotEmpty() ->
+                                        "UTR pasted from clipboard"
+                                    else ->
+                                        "Clipboard me valid UTR digits nahi mile"
+                                }
+                                Toast.makeText(context, toastMsg, Toast.LENGTH_SHORT).show()
                             } else {
                                 Toast.makeText(context, "Clipboard is empty", Toast.LENGTH_SHORT).show()
                             }
@@ -757,6 +773,7 @@ private fun MerchantPaymentQrCard(
 private fun UtrInputCard(
     utrInput: String,
     isUtrValid: Boolean,
+    utrInputNotice: PaymentVerificationViewModel.UtrInputNotice?,
     uiState: PaymentVerificationState,
     onUtrChanged: (String) -> Unit,
     onPaste: () -> Unit,
@@ -864,10 +881,19 @@ private fun UtrInputCard(
                     unfocusedBorderColor = if (isUtrValid) PrimaryEmerald.copy(alpha = 0.7f) else MaterialTheme.colorScheme.outline
                 ),
                 supportingText = {
+                    val (helperText, helperColor) = when {
+                        utrInputNotice == PaymentVerificationViewModel.UtrInputNotice.NO_UTR_FOUND_IN_SMS ->
+                            "⚠ Pasted SMS me 12-digit UTR nahi mila — sirf 12-digit UPI Ref / UTR number daalein" to Color(0xFFB45309)
+                        utrInputNotice == PaymentVerificationViewModel.UtrInputNotice.EXTRACTED_FROM_SMS && isUtrValid ->
+                            "✓ Bank SMS se 12-digit UTR auto-extract ho gaya! Ab Verify dabayein" to PrimaryEmerald
+                        isUtrValid ->
+                            "✓ 12-digit number sahi hai, ab Verify dabayein" to PrimaryEmerald
+                        else ->
+                            "GPay, PhonePe, Paytm receipt ya poora Bank SMS paste karein — 12-digit UTR apne-aap nikal jayega" to MaterialTheme.colorScheme.onSurfaceVariant
+                    }
                     Text(
-                        text = if (isUtrValid) "✓ 12-digit number sahi hai, ab Verify dabayein"
-                        else "GPay, PhonePe, Paytm receipt ya Bank SMS me 'UPI Ref / UTR No' dekhein",
-                        color = if (isUtrValid) PrimaryEmerald else MaterialTheme.colorScheme.onSurfaceVariant
+                        text = helperText,
+                        color = helperColor
                     )
                 }
             )
@@ -914,22 +940,53 @@ private fun UtrInputCard(
 /**
  * Scenario B Pending Banner:
  * Active while waiting for secure server automation to confirm the payment.
+ * Displays a calm live 120s timer, phased Hinglish reassurance to eliminate timeout anxiety,
+ * and a 1-tap manual server recheck button for poor 4G or delayed bank SMS.
  */
 @Composable
 private fun PendingVerificationBanner(
     pendingState: PaymentVerificationState.Pending,
+    onRecheck: () -> Unit,
     onCancel: () -> Unit
 ) {
-    val infiniteTransition = rememberInfiniteTransition(label = "pulse")
-    val pulseScale by infiniteTransition.animateFloat(
-        initialValue = 0.98f,
-        targetValue = 1.02f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(1000, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "pulse_scale"
-    )
+    var elapsedSeconds by remember(pendingState.utr, pendingState.submittedAtMs) {
+        mutableLongStateOf(
+            ((System.currentTimeMillis() - pendingState.submittedAtMs) / 1000L).coerceAtLeast(0L)
+        )
+    }
+
+    LaunchedEffect(pendingState.utr, pendingState.submittedAtMs) {
+        while (true) {
+            elapsedSeconds = ((System.currentTimeMillis() - pendingState.submittedAtMs) / 1000L).coerceAtLeast(0L)
+            delay(1000L)
+        }
+    }
+
+    val totalWindowSec = 120L
+    val isExtendedWait = elapsedSeconds >= totalWindowSec
+    val clampedProgress = (elapsedSeconds.coerceAtMost(totalWindowSec).toFloat() / totalWindowSec.toFloat())
+    val formattedTimer = remember(elapsedSeconds, isExtendedWait) {
+        if (isExtendedWait) {
+            val mins = elapsedSeconds / 60L
+            "${mins}m+ • UTR Safe Hai"
+        } else {
+            val mins = elapsedSeconds / 60L
+            val secs = elapsedSeconds % 60L
+            String.format(java.util.Locale.US, "%02d:%02d / 02:00", mins, secs)
+        }
+    }
+    val reassuranceNote = remember(elapsedSeconds, pendingState.utr) {
+        when {
+            elapsedSeconds < 30L ->
+                "Bank SMS ka intezaar hai... Aksar 10–30 second me pass auto-chalu ho jata hai."
+            elapsedSeconds < 90L ->
+                "Bank SMS thoda slow hai — ghabrayein nahi, aapka paisa aur UTR bilkul safe hai."
+            elapsedSeconds < 120L ->
+                "Server lagatar check kar raha hai — bas thoda aur intezaar karein ya Status Check dabayein."
+            else ->
+                "2 minute ho gaye (bank SMS delay normal hai). Aapka UTR ${pendingState.utr} server me safely saved hai — aap screen band bhi kar sakte hain, confirmation aate hi pass apne-aap chalu ho jayega."
+        }
+    }
 
     Card(
         modifier = Modifier
@@ -957,74 +1014,114 @@ private fun PendingVerificationBanner(
                     modifier = Modifier.size(44.dp)
                 ) {
                     Box(contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(24.dp),
-                            color = Color.Black,
-                            strokeWidth = 2.5.dp
-                        )
+                        if (isExtendedWait && !pendingState.isRechecking) {
+                            Icon(
+                                imageVector = Icons.Default.HourglassEmpty,
+                                contentDescription = "UTR safely queued",
+                                tint = Color.Black,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        } else {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(24.dp),
+                                color = Color.Black,
+                                strokeWidth = 2.5.dp
+                            )
+                        }
                     }
                 }
 
                 Column(modifier = Modifier.weight(1f)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
                         Text(
-                            text = "Waiting for Bank SMS",
+                            text = if (isExtendedWait) "UTR Saved — Bank SMS Delayed" else "Waiting for Bank SMS",
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                            color = MaterialTheme.colorScheme.onSurface
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
                         )
-                        Spacer(modifier = Modifier.width(6.dp))
                         Surface(
                             shape = RoundedCornerShape(6.dp),
-                            color = AmberAccent
+                            color = if (isExtendedWait) PrimaryEmerald else AmberAccent
                         ) {
                             Text(
-                                text = "LIVE LISTENER",
+                                text = if (isExtendedWait) "SAFE" else "LIVE",
                                 style = MaterialTheme.typography.labelSmall.copy(
                                     fontSize = 9.sp,
                                     fontWeight = FontWeight.ExtraBold,
-                                    color = Color.Black
+                                    color = if (isExtendedWait) Color.White else Color.Black
                                 ),
                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                             )
                         }
                     }
-                    Text(
-                        text = "UTR: ${pendingState.utr}",
-                        style = MaterialTheme.typography.bodySmall.copy(
-                            fontFamily = FontFamily.Monospace,
-                            fontWeight = FontWeight.Bold
-                        ),
-                        color = Color(0xFFB45309)
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "UTR: ${pendingState.utr}",
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = Color(0xFFB45309)
+                        )
+                        Text(
+                            text = formattedTimer,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = if (isExtendedWait) PrimaryEmerald else Color(0xFFB45309),
+                            modifier = Modifier.testTag("pending_timer_label")
+                        )
+                    }
                 }
             }
 
+            LinearProgressIndicator(
+                progress = { clampedProgress },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(6.dp)
+                    .clip(RoundedCornerShape(3.dp)),
+                color = if (isExtendedWait) PrimaryEmerald else AmberAccent,
+                trackColor = MaterialTheme.colorScheme.surfaceVariant
+            )
+
             Surface(
                 shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.8f),
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(
                     modifier = Modifier.padding(12.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
+                    Text(
+                        text = reassuranceNote,
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            lineHeight = 17.sp
+                        ),
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
                     if (pendingState.message.isNotBlank()) {
                         Text(
-                            text = pendingState.message,
-                            style = MaterialTheme.typography.bodySmall.copy(
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold
-                            ),
-                            color = MaterialTheme.colorScheme.onSurface
+                            text = "• ${pendingState.message}",
+                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                     Text(
-                        text = "• Logged under /pending_verifications/${pendingState.utr}",
-                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Text(
-                        text = "• As soon as the bank SMS confirmation arrives, our secure server will update Firestore and activate your pass automatically.",
+                        text = "• Aapka UTR /pending_verifications/${pendingState.utr} me safe hai — screen band karne par bhi pass auto-chalu hoga.",
                         style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -1033,13 +1130,55 @@ private fun PendingVerificationBanner(
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
+                FilledTonalButton(
+                    onClick = onRecheck,
+                    enabled = !pendingState.isRechecking,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("recheck_pending_utr_button")
+                ) {
+                    if (pendingState.isRechecking) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "Checking...",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Default.Refresh,
+                            contentDescription = "Status Dobara Check Karein",
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "Status Check Karein",
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
                 TextButton(
                     onClick = onCancel,
-                    colors = ButtonDefaults.textButtonColors(contentColor = Color(0xFFB45309))
+                    colors = ButtonDefaults.textButtonColors(contentColor = Color(0xFFB45309)),
+                    modifier = Modifier.heightIn(min = 48.dp)
                 ) {
-                    Text("Cancel / Change UTR")
+                    Text(
+                        text = "UTR Badlein",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
         }

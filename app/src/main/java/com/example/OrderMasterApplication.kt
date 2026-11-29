@@ -86,8 +86,18 @@ class OrderMasterApplication : Application() {
                     enableVibration(true)
                 }
 
+                val serviceAlertChannel = android.app.NotificationChannel(
+                    RapidoAccessibilityService.SERVICE_ALERT_CHANNEL_ID,
+                    "Service Protection Alerts",
+                    android.app.NotificationManager.IMPORTANCE_HIGH
+                ).apply {
+                    description = "Alerts you immediately if your phone's battery killer stops Order Master."
+                    enableVibration(true)
+                }
+
                 nm.createNotificationChannel(overlayChannel)
                 nm.createNotificationChannel(updateChannel)
+                nm.createNotificationChannel(serviceAlertChannel)
                 Log.d(TAG, "Notification channels pre-registered successfully.")
             } catch (e: Exception) {
                 Log.w(TAG, "Notification channel pre-registration notice: ${e.message}")

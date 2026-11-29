@@ -15,6 +15,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -447,5 +448,82 @@ class PlatformHardeningTest {
         val formatted2 = GlobalAdminManager.formatDateTime(simulatedServerNow)
         assertEquals(formatted1, formatted2)
         assertTrue(formatted1.isNotBlank())
+    }
+
+    @Test
+    fun `floating overlay touch end blocks ACTION_CANCEL ghost toggle and snaps cleanly to nearest edge`() {
+        // ACTION_CANCEL (incoming call / system back-gesture / notification shade) must NEVER toggle mode
+        assertFalse(
+            FloatingOverlayService.shouldToggleModeOnTouchEnd(
+                actionMasked = android.view.MotionEvent.ACTION_CANCEL,
+                isDragging = false,
+                pressDurationMs = 80L
+            )
+        )
+        // Quick tap on ACTION_UP without dragging toggles mode
+        assertTrue(
+            FloatingOverlayService.shouldToggleModeOnTouchEnd(
+                actionMasked = android.view.MotionEvent.ACTION_UP,
+                isDragging = false,
+                pressDurationMs = 120L
+            )
+        )
+        // Drag release or long press must NOT toggle mode
+        assertFalse(
+            FloatingOverlayService.shouldToggleModeOnTouchEnd(
+                actionMasked = android.view.MotionEvent.ACTION_UP,
+                isDragging = true,
+                pressDurationMs = 120L
+            )
+        )
+        assertFalse(
+            FloatingOverlayService.shouldToggleModeOnTouchEnd(
+                actionMasked = android.view.MotionEvent.ACTION_UP,
+                isDragging = false,
+                pressDurationMs = 600L
+            )
+        )
+
+        // Edge snapping keeps floating button clear of centered Rapido Accept/Reject controls
+        val bounds = FloatingOverlayService.computeOverlayDragBounds(
+            screenWidthPx = 1080,
+            screenHeightPx = 2000,
+            insetLeftPx = 0,
+            insetTopPx = 100,
+            insetRightPx = 0,
+            insetBottomPx = 20,
+            buttonSizePx = 180
+        )
+        assertEquals(24, FloatingOverlayService.computeSnappedEdgeX(currentX = 200, bounds = bounds, edgeMarginPx = 24))
+        assertEquals(876, FloatingOverlayService.computeSnappedEdgeX(currentX = 700, bounds = bounds, edgeMarginPx = 24))
+    }
+
+    @Test
+    fun `accessibility service sheds caches on low memory and cleans up safely on OEM onUnbind`() {
+        val controller = Robolectric.buildService(RapidoAccessibilityService::class.java).create()
+        val service = controller.get()
+        try {
+            for (i in 1..25) {
+                RapidoAccessibilityService.addProcessedOfferForTesting(service, "offer_$i")
+            }
+            assertEquals(25, RapidoAccessibilityService.getProcessedOfferCountForTesting(service))
+
+            service.shedMemoryCaches("onLowMemory")
+            assertEquals(10, RapidoAccessibilityService.getProcessedOfferCountForTesting(service))
+            assertNull(RapidoAccessibilityService.getLastSanitizedUiSnapshotJson())
+
+            FloatingOverlayService.setTemporarilyUntouchable(true)
+            assertTrue(FloatingOverlayService.isTemporarilyUntouchable())
+            service.onUnbind(android.content.Intent())
+            assertFalse(RapidoAccessibilityService.isServiceRunning)
+            assertFalse(
+                "onUnbind must clear stuck FLAG_NOT_TOUCHABLE on FloatingOverlayService",
+                FloatingOverlayService.isTemporarilyUntouchable()
+            )
+            assertTrue(service.shouldShowOemRecoveryNotification(isMasterAutoAcceptEnabled = true))
+            assertFalse(service.shouldShowOemRecoveryNotification(isMasterAutoAcceptEnabled = false))
+        } finally {
+            controller.destroy()
+        }
     }
 }

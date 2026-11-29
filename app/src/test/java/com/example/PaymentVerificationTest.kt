@@ -1183,6 +1183,57 @@ class PaymentVerificationTest {
             }
         }
     }
+
+    @Test
+    fun testFullSmsPastedDirectlyIntoUtrFieldExtractsExact12DigitUtr() {
+        val vm = com.example.ui.screens.PaymentVerificationViewModel()
+
+        // 1. Full bank SMS pasted directly into OutlinedTextField (not via Paste icon)
+        val bankSms = "Rs. 49.00 debited from A/c XX4512 on 28-11-2026 to ordermaster@okhdfcbank. UPI Ref No: 426719823451."
+        vm.onUtrChanged(bankSms)
+        assertEquals("426719823451", vm.utrInput.value)
+        assertEquals(
+            com.example.ui.screens.PaymentVerificationViewModel.UtrInputNotice.EXTRACTED_FROM_SMS,
+            vm.utrInputNotice.value
+        )
+
+        // 2. Compact "UTR426719823451" with no space between label and digits
+        vm.onUtrChanged("Payment done UTR987654321012 successful")
+        assertEquals("987654321012", vm.utrInput.value)
+
+        // 3. SMS with both Indian +91 mobile helpline number (12 digits) and actual UTR
+        vm.onUtrChanged("Helpline 919876543210. Paid Rs 179. Ref 554433221100 confirmed.")
+        assertEquals("554433221100", vm.utrInput.value)
+
+        // 4. Grouped 4-4-4 UTR inside pasted receipt text
+        vm.onUtrChanged("UPI Ref: 1122 3344 5566")
+        assertEquals("112233445566", vm.utrInput.value)
+
+        // 5. Full SMS WITHOUT any 12-digit UTR must NOT overwrite valid digits with random amount/date digits
+        vm.onUtrChanged("426719823451")
+        assertEquals("426719823451", vm.utrInput.value)
+        vm.onUtrChanged("Paid Rs. 49.00 on 28-11-2026 to OrderMaster via UPI")
+        assertEquals("426719823451", vm.utrInput.value)
+        assertEquals(
+            com.example.ui.screens.PaymentVerificationViewModel.UtrInputNotice.NO_UTR_FOUND_IN_SMS,
+            vm.utrInputNotice.value
+        )
+    }
+
+    @Test
+    fun testPoor4gAndOfflineNetworkErrorFormatting() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val offlineRepo = PaymentVerificationRepository(networkChecker = { false })
+        assertFalse(offlineRepo.isNetworkAvailable(context))
+
+        val timeoutMsg = PaymentVerificationRepository.formatNetworkErrorMessage(
+            RuntimeException("DEADLINE_EXCEEDED: client offline timeout")
+        )
+        assertTrue(
+            "Timeout/offline error must surface clear 4G retry guidance: $timeoutMsg",
+            timeoutMsg.contains("4G", ignoreCase = true) && timeoutMsg.contains("Retry", ignoreCase = true)
+        )
+    }
 }
 
 

@@ -3,6 +3,10 @@ package com.example
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.accessibilityservice.GestureDescription
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.Intent
 import android.content.res.Resources
@@ -13,12 +17,15 @@ import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
+import android.provider.Settings
 import android.speech.tts.TextToSpeech
 import android.util.Log
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
 import com.example.data.repository.AppConfigRepository
 import kotlin.coroutines.resume
 import kotlinx.coroutines.CoroutineScope
@@ -57,6 +64,8 @@ open class RapidoAccessibilityService : AccessibilityService() {
         const val MORE_ORDERS_EXPAND_COOLDOWN_MS = 1500L // Prevent rapid re-tapping of "See N more orders"
         const val UI_SNAPSHOT_CAPTURE_INTERVAL_MS = 2000L
         const val MAX_DIAGNOSTIC_NODES = 120
+        const val SERVICE_ALERT_CHANNEL_ID = "order_master_service_alert_channel"
+        const val SERVICE_KILLED_NOTIFICATION_ID = 2051
 
         @Volatile
         var isServiceRunning: Boolean = false
@@ -685,10 +694,16 @@ open class RapidoAccessibilityService : AccessibilityService() {
         isServiceRunning = true
         instance = this
 
+        // Clear any prior OEM-kill recovery alert now that the service is active again
+        cancelServiceStoppedNotification()
+
         // Configure AccessibilityServiceInfo with unrestricted packageNames so TYPE_WINDOWS_CHANGED
         // reaches onAccessibilityEvent(); shouldAllowEventPackage() & getAllRootWindows() filter strictly to targetPkg.
         val targetPkg = getEffectiveTargetPackage()
         applyServiceTargetPackage(targetPkg)
+
+        // Ensure FloatingOverlayService is also restored if OEM killed it while Master + Overlay are ON
+        ensureFloatingOverlaySynced()
 
         TTSManager.init(this)
         Log.d(TAG, "Accessibility Service connected and operational for package: $targetPkg.")
@@ -698,6 +713,159 @@ open class RapidoAccessibilityService : AccessibilityService() {
             severity = LogSeverity.INFO
         )
         broadcastLog("Accessibility Service started and monitoring $targetPkg.")
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        super.onTaskRemoved(rootIntent)
+        Log.w(TAG, "onTaskRemoved: App swiped from Recents — preserving AccessibilityService monitoring.")
+        if (isServiceRunning) {
+            applyServiceTargetPackage(getEffectiveTargetPackage())
+            ensureFloatingOverlaySynced()
+        }
+    }
+
+    override fun onUnbind(intent: Intent?): Boolean {
+        val wasMasterEnabled = runCatching { AppSettings.isAutoAcceptEnabled(this) }.getOrDefault(false)
+        Log.w(TAG, "Accessibility Service unbound (wasMasterEnabled=$wasMasterEnabled).")
+        isServiceRunning = false
+        if (instance === this) {
+            instance = null
+        }
+        isPendingExecution = false
+        FloatingOverlayService.setTemporarilyUntouchable(false)
+        clearPendingCallbacksAndNodes()
+        releaseWakeLock()
+
+        if (shouldShowOemRecoveryNotification(wasMasterEnabled)) {
+            AppSettings.addLog(
+                title = "Service Band Ho Gayi (OEM/System)",
+                message = "Phone ne Accessibility Service ko rok diya. Rapido auto-accept dubara chalu karne ke liye Accessibility ON karein.",
+                severity = LogSeverity.WARNING
+            )
+            showServiceStoppedRecoveryNotification()
+        }
+        return super.onUnbind(intent)
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        @Suppress("DEPRECATION")
+        val lowThreshold = ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW
+        if (level >= lowThreshold) {
+            shedMemoryCaches("onTrimMemory($level)")
+        }
+    }
+
+    override fun onLowMemory() {
+        super.onLowMemory()
+        shedMemoryCaches("onLowMemory")
+    }
+
+    @androidx.annotation.VisibleForTesting
+    internal fun shouldShowOemRecoveryNotification(isMasterAutoAcceptEnabled: Boolean): Boolean {
+        return isMasterAutoAcceptEnabled
+    }
+
+    @androidx.annotation.VisibleForTesting
+    internal fun shedMemoryCaches(reason: String) {
+        synchronized(processedOfferIds) {
+            if (processedOfferIds.size > 10) {
+                val recent = processedOfferIds.toList().takeLast(10)
+                processedOfferIds.clear()
+                processedOfferIds.addAll(recent)
+            }
+        }
+        lastSanitizedUiSnapshotJson = null
+        lastSnapshotCapturedAtMs = 0L
+        Log.i(TAG, "Shed non-essential accessibility caches due to $reason")
+    }
+
+    private fun ensureFloatingOverlaySynced() {
+        runCatching {
+            val masterOn = AppSettings.isAutoAcceptEnabled(this)
+            val overlayOn = AppSettings.isFloatingOverlayEnabled(this)
+            val canDraw = PermissionUtils.canDrawOverlays(this)
+            val isOverlayUnlocked = LicenseManager.isFeatureUnlocked(FeatureIds.FLOATING_OVERLAY)
+            if (masterOn && overlayOn && canDraw && isOverlayUnlocked && !FloatingOverlayService.isServiceRunning) {
+                FloatingOverlayService.start(this)
+            }
+        }.onFailure {
+            Log.w(TAG, "ensureFloatingOverlaySynced notice: ${it.message}")
+        }
+    }
+
+    private fun ensureServiceAlertChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            try {
+                val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+                if (nm.getNotificationChannel(SERVICE_ALERT_CHANNEL_ID) == null) {
+                    val channel = NotificationChannel(
+                        SERVICE_ALERT_CHANNEL_ID,
+                        "Service Protection Alerts",
+                        NotificationManager.IMPORTANCE_HIGH
+                    ).apply {
+                        description = "Alerts you immediately if your phone's battery killer stops Order Master."
+                        enableVibration(true)
+                    }
+                    nm.createNotificationChannel(channel)
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Unable to create service alert channel: ${e.message}")
+            }
+        }
+    }
+
+    @androidx.annotation.VisibleForTesting
+    internal fun showServiceStoppedRecoveryNotification() {
+        try {
+            if (!PermissionUtils.areNotificationsEnabled(this)) {
+                return
+            }
+            ensureServiceAlertChannel()
+            val settingsIntent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            val tapIntent = if (settingsIntent.resolveActivity(packageManager) != null) {
+                settingsIntent
+            } else {
+                packageManager.getLaunchIntentForPackage(packageName)?.apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                } ?: Intent(this, MainActivity::class.java).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                }
+            }
+            val pendingIntent = PendingIntent.getActivity(
+                this,
+                SERVICE_KILLED_NOTIFICATION_ID,
+                tapIntent,
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            )
+            val notification = NotificationCompat.Builder(this, SERVICE_ALERT_CHANNEL_ID)
+                .setSmallIcon(R.drawable.ic_notification_bolt)
+                .setContentTitle("Order Master Service Band Ho Gayi!")
+                .setContentText("Phone ne background service rok di. Auto-accept chalu karne ke liye tap karein.")
+                .setStyle(
+                    NotificationCompat.BigTextStyle().bigText(
+                        "Phone ki battery setting ne Order Master Accessibility Service rok di hai. Rapido auto-accept dubara chalu karne ke liye yahan tap karke Order Master ON karein."
+                    )
+                )
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setAutoCancel(true)
+                .setContentIntent(pendingIntent)
+                .build()
+
+            NotificationManagerCompat.from(this).notify(SERVICE_KILLED_NOTIFICATION_ID, notification)
+        } catch (se: SecurityException) {
+            Log.w(TAG, "POST_NOTIFICATIONS permission not granted for recovery alert: ${se.message}")
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to post OEM service recovery notification: ${e.message}")
+        }
+    }
+
+    private fun cancelServiceStoppedNotification() {
+        try {
+            NotificationManagerCompat.from(this).cancel(SERVICE_KILLED_NOTIFICATION_ID)
+        } catch (_: Exception) {}
     }
 
     override fun onDestroy() {

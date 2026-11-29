@@ -19,6 +19,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.SystemClock
 import androidx.annotation.VisibleForTesting
 import android.os.VibrationEffect
 import android.os.Vibrator
@@ -36,6 +37,7 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
+import androidx.core.view.ViewCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -74,6 +76,14 @@ class FloatingOverlayService : Service() {
         const val ACTION_STOP = "com.example.ACTION_STOP_OVERLAY"
         const val ACTION_UPDATE_FARE = "com.example.ACTION_UPDATE_FARE"
         const val EXTRA_FARE = "extra_fare"
+
+        const val OVERLAY_SIZE_DP = 70f
+        const val OVERLAY_EDGE_MARGIN_DP = 12f
+        const val TAP_MAX_DURATION_MS = 450L
+        const val LONG_PRESS_DELAY_MS = 600L
+        private const val PREFS_OVERLAY_POS = "overlay_position_prefs"
+        private const val KEY_SAVED_X_RATIO = "saved_x_ratio"
+        private const val KEY_SAVED_Y_RATIO = "saved_y_ratio"
 
         // Mode Colors
         val COLOR_FULL_AUTO_BG = Color.parseColor("#10B981") // Emerald Green
@@ -262,6 +272,38 @@ class FloatingOverlayService : Service() {
             val maxY = (screenHeightPx - insetBottomPx - buttonSizePx).coerceAtLeast(minY)
             return OverlayDragBounds(minX = minX, minY = minY, maxX = maxX, maxY = maxY)
         }
+
+        /**
+         * Determines whether a touch-end event should toggle automation mode.
+         * Strictly returns false for ACTION_CANCEL (e.g. system back-gesture, incoming call, or
+         * notification shade interruption) so interrupted touches never ghost-toggle modes.
+         */
+        @VisibleForTesting
+        internal fun shouldToggleModeOnTouchEnd(
+            actionMasked: Int,
+            isDragging: Boolean,
+            pressDurationMs: Long
+        ): Boolean {
+            return actionMasked == MotionEvent.ACTION_UP &&
+                !isDragging &&
+                pressDurationMs in 0L until TAP_MAX_DURATION_MS
+        }
+
+        /**
+         * Snaps the floating button X coordinate to the nearest horizontal screen edge with a
+         * small margin so it stays clear of centered Rapido Accept/Reject controls.
+         */
+        @VisibleForTesting
+        internal fun computeSnappedEdgeX(
+            currentX: Int,
+            bounds: OverlayDragBounds,
+            edgeMarginPx: Int
+        ): Int {
+            val midX = bounds.minX + (bounds.maxX - bounds.minX) / 2
+            val leftSnap = (bounds.minX + edgeMarginPx).coerceIn(bounds.minX, bounds.maxX)
+            val rightSnap = (bounds.maxX - edgeMarginPx).coerceIn(bounds.minX, bounds.maxX)
+            return if (currentX <= midX) leftSnap else rightSnap
+        }
     }
 
     var windowManager: WindowManager? = null
@@ -393,19 +435,37 @@ class FloatingOverlayService : Service() {
             return
         }
 
-        val sizePx = dpToPx(70f)
+        val sizePx = dpToPx(OVERLAY_SIZE_DP)
         val bounds = getUsableOverlayBoundsPx(sizePx)
 
         params.x = params.x.coerceIn(bounds.minX, bounds.maxX)
         params.y = params.y.coerceIn(bounds.minY, bounds.maxY)
 
         safeUpdateViewLayout(root, params)
+        updateSystemGestureExclusion(root)
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        super.onTaskRemoved(rootIntent)
+        val masterOn = runCatching { AppSettings.isAutoAcceptEnabled(this) }.getOrDefault(false)
+        val overlayOn = runCatching { AppSettings.isFloatingOverlayEnabled(this) }.getOrDefault(false)
+        if (masterOn && overlayOn && PermissionUtils.canDrawOverlays(this)) {
+            Log.i(TAG, "onTaskRemoved: App swiped from Recents — keeping active overlay attached and touchable.")
+            ensureOverlayAttached()
+            setTemporarilyUntouchable(false)
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
             stopSelf()
             return START_NOT_STICKY
+        }
+
+        // On OEM START_STICKY cold restart (intent == null), synchronously hydrate local prefs
+        // before evaluating visibility gates so we never self-stop during cold-boot race conditions.
+        if (intent == null) {
+            runCatching { AppSettings.init(this) }
         }
 
         // Strict feature check: dismiss overlay only if not in Loading state and feature is locked
@@ -422,7 +482,7 @@ class FloatingOverlayService : Service() {
         val overlayOn = AppSettings.isFloatingOverlayEnabled(this)
         val canDraw = PermissionUtils.canDrawOverlays(this)
 
-        if (!masterOn || !overlayOn || !canDraw) {
+        if (!canDraw || (currentStatus !is AccessStatus.Loading && (!masterOn || !overlayOn))) {
             Log.i(TAG, "Overlay visibility criteria not satisfied on startCommand. Stopping service.")
             stopSelf()
             return START_NOT_STICKY
@@ -446,7 +506,7 @@ class FloatingOverlayService : Service() {
      */
     @SuppressLint("ClickableViewAccessibility")
     private fun buildOverlayView() {
-        val sizePx = dpToPx(70f)
+        val sizePx = dpToPx(OVERLAY_SIZE_DP)
 
         // Root container for gesture hit testing and padding
         overlayRoot = FrameLayout(this).apply {
@@ -456,6 +516,9 @@ class FloatingOverlayService : Service() {
             )
             clipChildren = false
             clipToPadding = false
+            addOnLayoutChangeListener { view, _, _, _, _, _, _, _, _ ->
+                updateSystemGestureExclusion(view)
+            }
         }
 
         // Circular Floating Button
@@ -506,12 +569,7 @@ class FloatingOverlayService : Service() {
         }
 
         val usableBounds = getUsableOverlayBoundsPx(sizePx)
-
-        // Position: right edge within safe insets, ~32% down usable area
-        val initialX = (usableBounds.maxX - dpToPx(16f)).coerceAtLeast(usableBounds.minX)
-        val usableHeightSpan = (usableBounds.maxY - usableBounds.minY).coerceAtLeast(0)
-        val initialY = (usableBounds.minY + (usableHeightSpan * 0.32f).roundToInt())
-            .coerceIn(usableBounds.minY, usableBounds.maxY)
+        val (initialX, initialY) = resolveInitialOverlayPosition(usableBounds)
 
         windowLayoutParams = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -535,9 +593,66 @@ class FloatingOverlayService : Service() {
     }
 
     /**
-     * Implements responsive touch gestures:
-     * - Smooth dragging across screen boundaries
-     * - Short Click: Toggles Full Automation (Green) vs Voice-Only Mode (Red)
+     * Excludes the floating button's own bounds from Android 10+ (API 29+) edge swipe-back
+     * system gestures so dragging or tapping near left/right screen edges never accidentally
+     * triggers Back inside Rapido.
+     */
+    private fun updateSystemGestureExclusion(view: View) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
+        val w = view.width.takeIf { it > 0 } ?: dpToPx(OVERLAY_SIZE_DP)
+        val h = view.height.takeIf { it > 0 } ?: dpToPx(OVERLAY_SIZE_DP)
+        runCatching {
+            ViewCompat.setSystemGestureExclusionRects(view, listOf(Rect(0, 0, w, h)))
+        }
+    }
+
+    private fun resolveInitialOverlayPosition(usableBounds: OverlayDragBounds): Pair<Int, Int> {
+        val defaultX = (usableBounds.maxX - dpToPx(OVERLAY_EDGE_MARGIN_DP)).coerceAtLeast(usableBounds.minX)
+        val usableHeightSpan = (usableBounds.maxY - usableBounds.minY).coerceAtLeast(0)
+        val defaultY = (usableBounds.minY + (usableHeightSpan * 0.32f).roundToInt())
+            .coerceIn(usableBounds.minY, usableBounds.maxY)
+
+        return try {
+            val prefs = getSharedPreferences(PREFS_OVERLAY_POS, Context.MODE_PRIVATE)
+            if (!prefs.contains(KEY_SAVED_X_RATIO) || !prefs.contains(KEY_SAVED_Y_RATIO)) {
+                return defaultX to defaultY
+            }
+            val xRatio = prefs.getFloat(KEY_SAVED_X_RATIO, -1f)
+            val yRatio = prefs.getFloat(KEY_SAVED_Y_RATIO, -1f)
+            if (xRatio !in 0f..1f || yRatio !in 0f..1f) {
+                return defaultX to defaultY
+            }
+            val spanX = (usableBounds.maxX - usableBounds.minX).coerceAtLeast(0)
+            val spanY = (usableBounds.maxY - usableBounds.minY).coerceAtLeast(0)
+            val restoredX = (usableBounds.minX + (spanX * xRatio).roundToInt())
+                .coerceIn(usableBounds.minX, usableBounds.maxX)
+            val restoredY = (usableBounds.minY + (spanY * yRatio).roundToInt())
+                .coerceIn(usableBounds.minY, usableBounds.maxY)
+            restoredX to restoredY
+        } catch (_: Exception) {
+            defaultX to defaultY
+        }
+    }
+
+    private fun persistOverlayPosition(x: Int, y: Int, bounds: OverlayDragBounds) {
+        try {
+            val spanX = (bounds.maxX - bounds.minX).coerceAtLeast(1)
+            val spanY = (bounds.maxY - bounds.minY).coerceAtLeast(1)
+            val xRatio = ((x - bounds.minX).toFloat() / spanX.toFloat()).coerceIn(0f, 1f)
+            val yRatio = ((y - bounds.minY).toFloat() / spanY.toFloat()).coerceIn(0f, 1f)
+            getSharedPreferences(PREFS_OVERLAY_POS, Context.MODE_PRIVATE)
+                .edit()
+                .putFloat(KEY_SAVED_X_RATIO, xRatio)
+                .putFloat(KEY_SAVED_Y_RATIO, yRatio)
+                .apply()
+        } catch (_: Exception) {}
+    }
+
+    /**
+     * Implements responsive touch gestures hardened for bike riding & Android gesture nav:
+     * - Single active-pointer tracking (multi-touch / palm touches cannot jump coordinates)
+     * - Smooth dragging across screen boundaries with gentle horizontal edge-snap on release
+     * - Short Click (ACTION_UP only, never ACTION_CANCEL): Toggles Full Automation vs Voice-Only
      * - Long Press: Opens Order Master app
      */
     @SuppressLint("ClickableViewAccessibility")
@@ -550,14 +665,15 @@ class FloatingOverlayService : Service() {
         var initialTouchX = 0f
         var initialTouchY = 0f
         var isDragging = false
-        var downTime = 0L
+        var downTimeElapsedMs = 0L
+        var activePointerId = MotionEvent.INVALID_POINTER_ID
 
         var longPressRunnable: Runnable? = null
 
-        root.setOnTouchListener { _, event ->
+        root.setOnTouchListener { view, event ->
             val params = windowLayoutParams ?: return@setOnTouchListener false
 
-            when (event.action) {
+            when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     if (!isTemporarilyUntouchable &&
                         (params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE) != 0
@@ -566,30 +682,52 @@ class FloatingOverlayService : Service() {
                         safeUpdateViewLayout(root, params)
                     }
                     longPressRunnable?.let { mainHandler.removeCallbacks(it) }
+                    activePointerId = event.getPointerId(0)
                     initialX = params.x
                     initialY = params.y
                     initialTouchX = event.rawX
                     initialTouchY = event.rawY
                     isDragging = false
-                    downTime = System.currentTimeMillis()
+                    downTimeElapsedMs = SystemClock.elapsedRealtime()
 
                     // Visual touch down feedback
                     card.animate().scaleX(0.92f).scaleY(0.92f).setDuration(100).start()
 
                     // Schedule long press
                     longPressRunnable = Runnable {
-                        if (!isDragging) {
+                        if (!isDragging && activePointerId != MotionEvent.INVALID_POINTER_ID) {
                             performHapticFeedback(strong = true)
                             openOrderMasterApp()
                         }
                     }
-                    longPressRunnable?.let { mainHandler.postDelayed(it, 600L) }
+                    longPressRunnable?.let { mainHandler.postDelayed(it, LONG_PRESS_DELAY_MS) }
+                    true
+                }
+
+                MotionEvent.ACTION_POINTER_DOWN -> {
+                    // Ignore secondary finger / palm touches while dragging or pressing
+                    longPressRunnable?.let { mainHandler.removeCallbacks(it) }
                     true
                 }
 
                 MotionEvent.ACTION_MOVE -> {
-                    val dx = (event.rawX - initialTouchX).toInt()
-                    val dy = (event.rawY - initialTouchY).toInt()
+                    if (activePointerId == MotionEvent.INVALID_POINTER_ID) return@setOnTouchListener true
+                    val pointerIndex = event.findPointerIndex(activePointerId)
+                    if (pointerIndex < 0) return@setOnTouchListener true
+
+                    // Use primary pointer delta (rawX/rawY maps to pointerIndex 0 on all API levels)
+                    val currentRawX = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        event.getRawX(pointerIndex)
+                    } else {
+                        event.rawX
+                    }
+                    val currentRawY = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        event.getRawY(pointerIndex)
+                    } else {
+                        event.rawY
+                    }
+                    val dx = (currentRawX - initialTouchX).toInt()
+                    val dy = (currentRawY - initialTouchY).toInt()
 
                     if (!isDragging && hypot(dx.toDouble(), dy.toDouble()) > touchSlop) {
                         isDragging = true
@@ -612,16 +750,46 @@ class FloatingOverlayService : Service() {
                     true
                 }
 
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                MotionEvent.ACTION_UP -> {
                     longPressRunnable?.let { mainHandler.removeCallbacks(it) }
                     card.animate().scaleX(1.0f).scaleY(1.0f).setDuration(150).start()
 
-                    val pressDuration = System.currentTimeMillis() - downTime
-                    if (!isDragging && pressDuration < 450) {
+                    val pressDuration = SystemClock.elapsedRealtime() - downTimeElapsedMs
+                    val wasDragging = isDragging
+                    isDragging = false
+                    activePointerId = MotionEvent.INVALID_POINTER_ID
+
+                    if (shouldToggleModeOnTouchEnd(MotionEvent.ACTION_UP, wasDragging, pressDuration)) {
                         // Regular Click Action: Toggle Mode
                         performHapticFeedback(strong = false)
                         toggleMode()
+                    } else if (wasDragging) {
+                        // Gently snap to nearest edge to keep center of Rapido order cards clear
+                        val dragBounds = getUsableOverlayBoundsPx(buttonSizePx)
+                        val snappedX = computeSnappedEdgeX(
+                            currentX = params.x,
+                            bounds = dragBounds,
+                            edgeMarginPx = dpToPx(OVERLAY_EDGE_MARGIN_DP)
+                        )
+                        val clampedY = params.y.coerceIn(dragBounds.minY, dragBounds.maxY)
+                        if (params.x != snappedX || params.y != clampedY) {
+                            params.x = snappedX
+                            params.y = clampedY
+                            safeUpdateViewLayout(overlayRoot, params)
+                        }
+                        persistOverlayPosition(params.x, params.y, dragBounds)
+                        updateSystemGestureExclusion(view)
                     }
+                    true
+                }
+
+                MotionEvent.ACTION_CANCEL -> {
+                    // Interrupted touch (system back-gesture, incoming call, notification shade):
+                    // restore visual scale cleanly and NEVER ghost-toggle automation mode.
+                    longPressRunnable?.let { mainHandler.removeCallbacks(it) }
+                    card.animate().scaleX(1.0f).scaleY(1.0f).setDuration(150).start()
+                    isDragging = false
+                    activePointerId = MotionEvent.INVALID_POINTER_ID
                     true
                 }
 
