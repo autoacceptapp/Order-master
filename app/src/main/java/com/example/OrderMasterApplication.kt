@@ -26,15 +26,21 @@ class OrderMasterApplication : Application() {
         // 1. Initialize FirebaseApp strictly from authentic configuration or fallback options
         DeviceUtils.ensureFirebaseInitialized(this)
 
-        // 2. Initialize Start.io (StartApp) In-App SDK immediately after Firebase
+        // 2. Initialize Start.io (StartApp) In-App SDK v5 immediately after Firebase
         try {
             if (!DeviceUtils.isUnitTestEnvironment() && !DeviceUtils.isEmulator()) {
-                StartAppSDK.init(this, AdConfig.STARTIO_APP_ID, false)
                 StartAppAd.disableSplash()
                 if (BuildConfig.DEBUG) {
                     StartAppSDK.setTestAdsEnabled(true)
                 }
-                Log.i(TAG, "Start.io SDK Initialized (App ID: ${AdConfig.STARTIO_APP_ID}, returnAds=false)")
+                StartAppSDK.initParams(this, AdConfig.STARTIO_APP_ID)
+                    .setReturnAdsEnabled(false)
+                    .setCallback {
+                        Log.i(TAG, "Start.io SDK ready callback fired (App ID: ${AdConfig.STARTIO_APP_ID}); initializing rewarded ad load.")
+                        RewardedAdManager.onSdkInitialized(this@OrderMasterApplication)
+                    }
+                    .init()
+                Log.i(TAG, "Start.io SDK initParams invoked (App ID: ${AdConfig.STARTIO_APP_ID}, returnAds=false)")
             } else {
                 Log.d(TAG, "Skipping Start.io SDK initialization in unit test/emulator environment.")
             }

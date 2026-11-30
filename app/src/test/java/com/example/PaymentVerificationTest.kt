@@ -504,13 +504,36 @@ class PaymentVerificationTest {
             assertFalse(RewardedAdManager.isNoFillState.value)
             assertEquals(RewardedAdManager.LOADING_USER_MESSAGE, RewardedAdManager.getUnavailableMessage())
 
-            // In release builds (!isDebugBuild), NO_FILL / Empty Response must stop auto-retries and surface friendly message
-            assertFalse(
+            // Release builds also auto-retry up to MAX_RETRIES alongside AdMode fallback
+            assertTrue(
                 RewardedAdManager.shouldRetryAfterFailure(
                     isNoFill = true,
                     isDebugBuild = false
                 )
             )
+            assertEquals(
+                listOf(
+                    com.startapp.sdk.adsbase.StartAppAd.AdMode.REWARDED_VIDEO,
+                    com.startapp.sdk.adsbase.StartAppAd.AdMode.VIDEO,
+                    com.startapp.sdk.adsbase.StartAppAd.AdMode.AUTOMATIC
+                ),
+                RewardedAdManager.AD_MODE_FALLBACK_ORDER
+            )
+
+            // "204", blank, and null errors without network/DNS issues classify as no-fill rather than Private DNS
+            assertTrue(RewardedAdManager.isNoFillErrorMessage("204"))
+            assertTrue(RewardedAdManager.isNoFillErrorMessage("HTTP 204 No Content"))
+            assertTrue(RewardedAdManager.isNoFillErrorMessage(""))
+            assertTrue(RewardedAdManager.isNoFillErrorMessage(null))
+            assertEquals(
+                RewardedAdManager.NO_FILL_USER_MESSAGE,
+                RewardedAdManager.classifyErrorMessage(null, hasPrivateDns = false)
+            )
+            assertEquals(
+                RewardedAdManager.NO_FILL_USER_MESSAGE,
+                RewardedAdManager.classifyErrorMessage("204", hasPrivateDns = false)
+            )
+
             RewardedAdManager.simulateLoadFailureForTesting(
                 errorMessage = "Empty Response",
                 isDebugBuild = false
