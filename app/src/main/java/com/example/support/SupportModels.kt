@@ -335,11 +335,13 @@ object ScreenshotCompressor {
                 val boundsOptions = BitmapFactory.Options().apply {
                     inJustDecodeBounds = true
                 }
-                resolver.openInputStream(uri)?.use { stream ->
+                val boundsStream = resolver.openInputStream(uri)
+                    ?: return@withContext CompressedScreenshotOutcome.Failure(
+                        "Screenshot padha nahi ja saka. Dobara select karein."
+                    )
+                boundsStream.use { stream ->
                     BitmapFactory.decodeStream(stream, null, boundsOptions)
-                } ?: return@withContext CompressedScreenshotOutcome.Failure(
-                    "Screenshot padha nahi ja saka. Dobara select karein."
-                )
+                }
 
                 val srcWidth = boundsOptions.outWidth
                 val srcHeight = boundsOptions.outHeight
@@ -358,7 +360,11 @@ object ScreenshotCompressor {
                     inSampleSize = sampleSize
                     inPreferredConfig = Bitmap.Config.ARGB_8888
                 }
-                sampledBitmap = resolver.openInputStream(uri)?.use { stream ->
+                val decodeStream = resolver.openInputStream(uri)
+                    ?: return@withContext CompressedScreenshotOutcome.Failure(
+                        "Screenshot padha nahi ja saka. Dobara select karein."
+                    )
+                sampledBitmap = decodeStream.use { stream ->
                     BitmapFactory.decodeStream(stream, null, decodeOptions)
                 }
 

@@ -1,6 +1,9 @@
 package com.example
 
+import android.content.Context
 import android.graphics.Bitmap
+import android.net.Uri
+import androidx.test.core.app.ApplicationProvider
 import com.example.support.CompressedScreenshotOutcome
 import com.example.support.ScreenshotCompressor
 import com.example.support.SupportAutoReplyEngine
@@ -8,6 +11,7 @@ import com.example.support.SupportCategory
 import com.example.support.SupportConstants
 import com.example.support.SupportPolicy
 import com.example.support.SupportTicketItem
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -16,6 +20,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.io.File
+import java.io.FileOutputStream
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
@@ -86,6 +91,37 @@ class SupportSystemTest {
         } finally {
             wideBitmap.recycle()
         }
+    }
+
+    @Test
+    fun `compressFromUri succeeds for valid image URI despite inJustDecodeBounds returning null`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val tempFile = File.createTempFile("support_test_screenshot", ".png", context.cacheDir)
+        val sourceBitmap = Bitmap.createBitmap(1080, 1920, Bitmap.Config.ARGB_8888)
+        try {
+            FileOutputStream(tempFile).use { out ->
+                assertTrue(sourceBitmap.compress(Bitmap.CompressFormat.PNG, 100, out))
+            }
+            val uri = Uri.fromFile(tempFile)
+            val outcome = ScreenshotCompressor.compressFromUri(context, uri)
+            assertTrue("Expected Success outcome from valid URI but got $outcome", outcome is CompressedScreenshotOutcome.Success)
+            val success = outcome as CompressedScreenshotOutcome.Success
+            assertTrue("Expected width <= 720 but got ${success.widthPx}", success.widthPx <= SupportConstants.MAX_SCREENSHOT_WIDTH_PX)
+            assertTrue(success.base64.isNotEmpty())
+            assertTrue(success.base64.length <= SupportConstants.MAX_SCREENSHOT_BASE64_LENGTH)
+            success.previewBitmap.recycle()
+        } finally {
+            sourceBitmap.recycle()
+            tempFile.delete()
+        }
+    }
+
+    @Test
+    fun `compressFromUri returns clear Failure when URI cannot be opened`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val missingUri = Uri.fromFile(File(context.cacheDir, "does_not_exist_${System.nanoTime()}.png"))
+        val outcome = ScreenshotCompressor.compressFromUri(context, missingUri)
+        assertTrue("Expected Failure outcome for missing URI but got $outcome", outcome is CompressedScreenshotOutcome.Failure)
     }
 
     @Test
