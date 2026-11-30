@@ -39,6 +39,11 @@ service cloud.firestore {
       allow read, write: if isAdmin();
     }
 
+    // Hardware Ad Limits registry (server/admin-managed reward cooldowns)
+    match /hardware_ad_limits/{hardwareId} {
+      allow read, write: if isAdmin();
+    }
+
     // Global Application Settings (e.g., app_settings/global kill-switch & maintenance notice)
     match /app_settings/{settingId} {
       allow get: if true;
@@ -48,10 +53,10 @@ service cloud.firestore {
 
     // Admin Settings (app_config, payment_config, security_config, server_clock)
     // Public get is allowed ONLY for app_config and payment_config before sign-in so Client App
-    // displays live remote pass prices on the login/store preview screen; security_config,
-    // server_clock, list, and all writes remain strictly protected.
+    // displays live remote pass prices on the login/store preview screen; server_clock requires
+    // authentication; security_config, list, and all writes remain strictly admin-only.
     match /admin_settings/{settingId} {
-      allow get: if settingId in ['app_config', 'payment_config'] || isAuthenticated();
+      allow get: if settingId in ['app_config', 'payment_config'] || (settingId == 'server_clock' && isAuthenticated()) || isAdmin();
       allow list: if isAdmin();
       allow write: if isAdmin();
     }
@@ -65,10 +70,12 @@ service cloud.firestore {
     // Helper: Validates ownership of users/{userId} directly or via resolved firebaseUid
     function isUserDocOwner(userId) {
       let userPath = /databases/$(database)/documents/users/$(userId);
-      return request.auth.uid == userId || (
-        exists(userPath) &&
-        'firebaseUid' in get(userPath).data &&
-        get(userPath).data.firebaseUid == request.auth.uid
+      return isAuthenticated() && (
+        request.auth.uid == userId || (
+          exists(userPath) &&
+          'firebaseUid' in get(userPath).data &&
+          get(userPath).data.firebaseUid == request.auth.uid
+        )
       );
     }
 
@@ -128,6 +135,7 @@ service cloud.firestore {
         'passTier',
         'utr',
         'amount',
+        'pointsCost', 'durationDays', 'durationMs', 'condition',
         'featureId', 'featureIds', 'hours',
         'isFloatingOverlayEnabled', 'isVoiceAnnouncerEnabled', 'isAutoClickEnabled',
         'isMinFareEnabled', 'minFare', 'isMaxFareEnabled', 'maxFare',
@@ -180,7 +188,7 @@ service cloud.firestore {
       return hasAllowedKeys && noNestedOrPrivilegedFields;
     }
 
-    // Helper: Enforces flat canonical parameter types on pending_actions
+    // Helper: Enforces flat canonical parameter types and bounds on pending_actions
     function hasValidPendingActionFields(data) {
       return (!('userEmail' in data) || data.userEmail is string) &&
              (!('passTier' in data) || data.passTier is string) &&
@@ -189,7 +197,11 @@ service cloud.firestore {
              (!('linkedHardwareId' in data) || data.linkedHardwareId is string) &&
              (!('featureId' in data) || data.featureId is string) &&
              (!('featureIds' in data) || data.featureIds is list) &&
-             (!('hours' in data) || data.hours is int || data.hours is float) &&
+             (!('hours' in data) || ((data.hours is int || data.hours is float) && data.hours >= 1 && data.hours <= 720)) &&
+             (!('pointsCost' in data) || ((data.pointsCost is int || data.pointsCost is float) && data.pointsCost >= 0 && data.pointsCost <= 1000000)) &&
+             (!('durationDays' in data) || ((data.durationDays is int || data.durationDays is float) && data.durationDays >= 1 && data.durationDays <= 365)) &&
+             (!('durationMs' in data) || ((data.durationMs is int || data.durationMs is float) && data.durationMs >= 1000 && data.durationMs <= 31536000000)) &&
+             (!('condition' in data) || (data.condition is string && data.condition.size() <= 128)) &&
              (!('currentFolder' in data) || data.currentFolder is string);
     }
 
@@ -235,7 +247,7 @@ service cloud.firestore {
       let hasOwner = ('uid' in data) && data.uid is string && data.uid == request.auth.uid;
       let hasAllowedKeys = data.keys().hasOnly([
         'uid', 'utr', 'passTier', 'passName', 'amount',
-        'deviceHardwareId', 'status', 'isUsed', 'createdAt'
+        'deviceHardwareId', 'status', 'isUsed', 'createdAt', 'notes'
       ]);
       let hasValidCoreFields = ('status' in data) && data.status == 'PENDING' &&
                                ('isUsed' in data) && data.isUsed == false &&
@@ -245,6 +257,7 @@ service cloud.firestore {
                                (!('deviceHardwareId' in data) || data.deviceHardwareId is string) &&
                                (!('passName' in data) || data.passName is string) &&
                                (!('passTier' in data) || data.passTier is string) &&
+                               (!('notes' in data) || (data.notes is string && data.notes.size() <= 500)) &&
                                (!('createdAt' in data) || data.createdAt is timestamp || data.createdAt is int || data.createdAt is float);
       return hasOwner && hasAllowedKeys && hasValidCoreFields;
     }
@@ -290,17 +303,51 @@ service cloud.firestore {
       allow read, write: if isAdmin();
     }
 
-    // In-App Support Tickets (Client creates OPEN tickets with optional <=280KB screenshot; Admin replies/resolves)
+    // Helper: Validates client support ticket creation with strict schema & anti-spoofing checks
+    function isValidSupportTicketCreate() {
+      let data = request.resource.data;
+      let hasAllowedKeys = data.keys().hasOnly([
+        'uid', 'userName', 'category', 'message', 'screenshotBase64',
+        'diagnostics', 'status', 'createdAt', 'updatedAt', 'replies'
+      ]);
+      let noAdminFields = !('adminReply' in data) &&
+                          !('resolvedBy' in data) &&
+                          !('resolvedAt' in data) &&
+                          !('adminNotes' in data) &&
+                          !('assignedAdmin' in data);
+      let hasOwnerAndStatus = ('uid' in data) &&
+                              data.uid is string &&
+                              data.uid == request.auth.uid &&
+                              ('status' in data) &&
+                              data.status == 'OPEN';
+      let hasValidCategoryAndMessage = ('category' in data) &&
+                                       data.category is string &&
+                                       data.category.size() >= 2 &&
+                                       data.category.size() <= 64 &&
+                                       ('message' in data) &&
+                                       data.message is string &&
+                                       data.message.size() >= 6 &&
+                                       data.message.size() <= 2000;
+      let hasValidOptionalFields = (!('userName' in data) || (data.userName is string && data.userName.size() <= 120)) &&
+                                   (!('diagnostics' in data) || data.diagnostics is map) &&
+                                   (!('replies' in data) || (data.replies is list && data.replies.size() == 0)) &&
+                                   (!('createdAt' in data) || data.createdAt is timestamp) &&
+                                   (!('updatedAt' in data) || data.updatedAt is timestamp) &&
+                                   (!('screenshotBase64' in data) ||
+                                     data.screenshotBase64 == null ||
+                                     (data.screenshotBase64 is string &&
+                                       data.screenshotBase64.size() <= 800000));
+      return hasAllowedKeys &&
+             noAdminFields &&
+             hasOwnerAndStatus &&
+             hasValidCategoryAndMessage &&
+             hasValidOptionalFields;
+    }
+
+    // In-App Support Tickets (Client creates OPEN tickets with optional <=800KB screenshot; Admin replies/resolves)
     match /support_tickets/{ticketId} {
       allow read: if isAdmin() || (isAuthenticated() && resource.data.uid == request.auth.uid);
-      allow create: if isAuthenticated() &&
-        request.resource.data.uid is string &&
-        request.resource.data.uid == request.auth.uid &&
-        request.resource.data.status == 'OPEN' &&
-        (!('screenshotBase64' in request.resource.data) ||
-          request.resource.data.screenshotBase64 == null ||
-          (request.resource.data.screenshotBase64 is string &&
-            request.resource.data.screenshotBase64.size() <= 280000));
+      allow create: if isAuthenticated() && isValidSupportTicketCreate();
       allow update, delete: if isAdmin();
     }
 

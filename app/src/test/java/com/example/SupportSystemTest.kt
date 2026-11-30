@@ -183,9 +183,10 @@ class SupportSystemTest {
 
         val rulesText = rulesFile.readText()
         assertTrue(rulesText.contains("match /support_tickets/{ticketId}"))
+        assertTrue(rulesText.contains("function isValidSupportTicketCreate()"))
         assertTrue(rulesText.contains("resource.data.uid == request.auth.uid"))
-        assertTrue(rulesText.contains("request.resource.data.status == 'OPEN'"))
-        assertTrue(rulesText.contains("request.resource.data.screenshotBase64.size() <= 280000"))
+        assertTrue(rulesText.contains("data.status == 'OPEN'"))
+        assertTrue(rulesText.contains("data.screenshotBase64.size() <= 800000"))
         assertTrue(rulesText.contains("allow update, delete: if isAdmin();"))
     }
 

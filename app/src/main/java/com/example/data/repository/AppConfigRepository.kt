@@ -152,13 +152,19 @@ object AppConfigRepository {
     /**
      * Enforces unified `firestore.rules` contract for `admin_settings/{settingId}`:
      * public pre-login `get` is allowed ONLY for `app_config` and `payment_config`;
-     * `security_config`, `server_clock`, and all other settings strictly require authentication.
+     * `server_clock` requires authentication; `security_config` and all other settings
+     * remain strictly admin-only.
      */
     @VisibleForTesting
-    internal fun canReadAdminSetting(settingId: String, currentAuthUid: String?): Boolean {
+    internal fun canReadAdminSetting(
+        settingId: String,
+        currentAuthUid: String?,
+        isAdmin: Boolean = false
+    ): Boolean {
+        if (isAdmin) return true
         return settingId == DOC_APP_CONFIG ||
             settingId == DOC_PAYMENT_CONFIG ||
-            !currentAuthUid.isNullOrBlank()
+            (settingId == DOC_SERVER_CLOCK && !currentAuthUid.isNullOrBlank())
     }
 
     @Volatile

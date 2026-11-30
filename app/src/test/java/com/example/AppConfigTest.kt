@@ -342,17 +342,22 @@ class AppConfigTest {
         assertTrue(AppConfigRepository.canReadAdminSetting(AppConfigRepository.DOC_PAYMENT_CONFIG, null))
         assertTrue(AppConfigRepository.canReadAdminSetting(AppConfigRepository.DOC_PAYMENT_CONFIG, "  "))
 
-        // security_config, server_clock, and all other admin_settings strictly require authentication
+        // security_config and unknown docs remain admin-only; server_clock requires authentication
         assertFalse(AppConfigRepository.canReadAdminSetting(AppConfigRepository.DOC_SECURITY_CONFIG, null))
         assertFalse(AppConfigRepository.canReadAdminSetting(AppConfigRepository.DOC_SECURITY_CONFIG, ""))
         assertFalse(AppConfigRepository.canReadAdminSetting(AppConfigRepository.DOC_SERVER_CLOCK, null))
         assertFalse(AppConfigRepository.canReadAdminSetting(AppConfigRepository.DOC_SERVER_CLOCK, "  "))
         assertFalse(AppConfigRepository.canReadAdminSetting("other_admin_setting", null))
 
-        // Authenticated user (non-blank UID) can read all admin_settings docs
+        // Regular authenticated user (non-admin) can read payment_config & server_clock, but NOT security_config or unknown docs
         assertTrue(AppConfigRepository.canReadAdminSetting(AppConfigRepository.DOC_PAYMENT_CONFIG, "firebase_uid_123"))
-        assertTrue(AppConfigRepository.canReadAdminSetting(AppConfigRepository.DOC_SECURITY_CONFIG, "firebase_uid_123"))
+        assertFalse(AppConfigRepository.canReadAdminSetting(AppConfigRepository.DOC_SECURITY_CONFIG, "firebase_uid_123"))
+        assertFalse(AppConfigRepository.canReadAdminSetting("other_admin_setting", "firebase_uid_123"))
         assertTrue(AppConfigRepository.canReadAdminSetting(AppConfigRepository.DOC_SERVER_CLOCK, "firebase_uid_123"))
+
+        // Admin user can read security_config and any admin_settings doc
+        assertTrue(AppConfigRepository.canReadAdminSetting(AppConfigRepository.DOC_SECURITY_CONFIG, "admin_uid_123", isAdmin = true))
+        assertTrue(AppConfigRepository.canReadAdminSetting("other_admin_setting", "admin_uid_123", isAdmin = true))
     }
 
     @Test

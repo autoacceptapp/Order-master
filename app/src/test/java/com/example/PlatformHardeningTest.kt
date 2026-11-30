@@ -883,4 +883,25 @@ class PlatformHardeningTest {
             LicenseManager.resetStateForTesting(context)
         }
     }
+
+    @Test
+    fun `apk downloader promptInstall rejects untrusted apk, deletes file, and emits signature error`() {
+        val fakeApk = java.io.File(context.cacheDir, "untrusted_update_${System.nanoTime()}.apk")
+        fakeApk.writeText("NOT_A_VALID_SIGNED_APK")
+        assertTrue(fakeApk.exists())
+        try {
+            val launched = ApkDownloader.promptInstall(context, fakeApk)
+            assertFalse("Untrusted/corrupt APK must be blocked from installation", launched)
+            assertFalse("Untrusted APK file must be deleted on verification failure", fakeApk.exists())
+            val state = ApkDownloader.downloadState.value
+            assertTrue("Expected DownloadState.Error, got $state", state is DownloadState.Error)
+            assertEquals(
+                "Update verification failed: untrusted APK signature.",
+                (state as DownloadState.Error).message
+            )
+        } finally {
+            fakeApk.delete()
+            ApkDownloader.resetState()
+        }
+    }
 }

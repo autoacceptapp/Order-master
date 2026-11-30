@@ -6,6 +6,8 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
+import android.content.pm.Signature
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -23,6 +25,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.io.File
+import java.security.MessageDigest
+import java.util.Locale
 
 /**
  * Download state model emitted during APK downloading.
@@ -108,6 +112,101 @@ object ApkDownloader {
     }
 
     /**
+     * Verifies that the downloaded APK matches the installed app's package name and
+     * SHA-256 signing certificate fingerprint before prompting installation.
+     */
+    @Suppress("DEPRECATION")
+    internal fun verifyDownloadedApkSignature(context: Context, apkFile: File): Boolean {
+        if (!apkFile.exists() || apkFile.length() <= 0L) return false
+        return try {
+            val pm = context.packageManager
+            val archiveInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageArchiveInfo(
+                    apkFile.absolutePath,
+                    PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES.toLong())
+                )
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                pm.getPackageArchiveInfo(
+                    apkFile.absolutePath,
+                    PackageManager.GET_SIGNING_CERTIFICATES
+                )
+            } else {
+                pm.getPackageArchiveInfo(
+                    apkFile.absolutePath,
+                    PackageManager.GET_SIGNATURES
+                )
+            }
+            if (archiveInfo == null) {
+                Log.e(TAG, "Unable to parse downloaded APK archive info at ${apkFile.absolutePath}")
+                return false
+            }
+
+            if (archiveInfo.packageName != context.packageName) {
+                Log.e(
+                    TAG,
+                    "APK package name mismatch: expected=${context.packageName}, actual=${archiveInfo.packageName}"
+                )
+                return false
+            }
+
+            val currentSignatureSha256 = DeviceUtils.getApkSignatureSha256(context)
+            if (currentSignatureSha256.isEmpty()) {
+                return true
+            }
+
+            val archiveSignatures: Array<Signature>? =
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    val signingInfo = archiveInfo.signingInfo
+                    when {
+                        signingInfo == null -> null
+                        signingInfo.hasMultipleSigners() -> signingInfo.apkContentsSigners
+                        else -> signingInfo.signingCertificateHistory
+                            ?.takeIf { it.isNotEmpty() }
+                            ?: signingInfo.apkContentsSigners
+                    }
+                } else {
+                    archiveInfo.signatures
+                }
+
+            val primaryCert = archiveSignatures?.firstOrNull() ?: run {
+                Log.e(TAG, "Downloaded APK contains no signing certificates.")
+                return false
+            }
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
+                archiveInfo.signingInfo?.hasMultipleSigners() == true &&
+                archiveSignatures.size > 1
+            ) {
+                val allSignersMatch = archiveSignatures.all { cert ->
+                    val digest = MessageDigest.getInstance("SHA-256").digest(cert.toByteArray())
+                    val hex = DeviceUtils.normalizeSha256(digest.joinToString("") { "%02X".format(Locale.US, it) })
+                    hex == currentSignatureSha256
+                }
+                if (!allSignersMatch) {
+                    Log.e(TAG, "Downloaded APK failed multi-signer verification.")
+                }
+                return allSignersMatch
+            }
+
+            val digest = MessageDigest.getInstance("SHA-256").digest(primaryCert.toByteArray())
+            val archiveSha256 = DeviceUtils.normalizeSha256(
+                digest.joinToString("") { "%02X".format(Locale.US, it) }
+            )
+            val matched = archiveSha256.isNotEmpty() && archiveSha256 == currentSignatureSha256
+            if (!matched) {
+                Log.e(
+                    TAG,
+                    "Downloaded APK signature mismatch: actual=$archiveSha256, expected=$currentSignatureSha256"
+                )
+            }
+            matched
+        } catch (t: Throwable) {
+            Log.e(TAG, "APK signature verification error: ${t.message}", t)
+            false
+        }
+    }
+
+    /**
      * Launches the system package installer intent for the specified APK file.
      *
      * @return true if installation intent was successfully launched.
@@ -116,6 +215,13 @@ object ApkDownloader {
         if (!apkFile.exists() || apkFile.length() == 0L) {
             Log.e(TAG, "Cannot install: APK file does not exist or is empty at ${apkFile.absolutePath}")
             _downloadState.value = DownloadState.Error("Downloaded APK file not found on disk.")
+            return false
+        }
+
+        if (!verifyDownloadedApkSignature(context, apkFile)) {
+            Log.e(TAG, "Blocked installation of untrusted APK: ${apkFile.absolutePath}")
+            runCatching { apkFile.delete() }
+            _downloadState.value = DownloadState.Error("Update verification failed: untrusted APK signature.")
             return false
         }
 

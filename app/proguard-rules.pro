@@ -1,7 +1,7 @@
 # ProGuard / R8 Rules for Order Master (Zero-Trust Thin Client)
 
-# Preserve LineNumberTable and SourceFile for production crash diagnostics
--keepattributes SourceFile,LineNumberTable,*Annotation*,Signature,InnerClasses,EnclosingMethod
+# Preserve LineNumberTable and metadata without exposing SourceFile names in release stack traces
+-keepattributes LineNumberTable,*Annotation*,Signature,InnerClasses,EnclosingMethod
 
 # Keep application Entry Points, Activities, Services, and Receivers
 -keep class com.example.OrderMasterApplication { *; }
@@ -25,25 +25,7 @@
 -keep class com.example.data.repository.AppConfig { *; }
 -keep class com.example.data.repository.** { *; }
 
-# Keep licensing, entitlements, admin managers, and device security
--keep class com.example.LicenseManager { *; }
--keep class com.example.LicenseManager$** { *; }
--keep class com.example.FeatureIds { *; }
--keep class com.example.FeatureIds$** { *; }
--keep class com.example.FeatureUnlockPricing { *; }
--keep class com.example.PassTier { *; }
--keep class com.example.PassTier$** { *; }
--keep class com.example.AccessStatus { *; }
--keep class com.example.AccessStatus$** { *; }
--keep class com.example.ActivePassInfo { *; }
--keep class com.example.TrialInfo { *; }
--keep class com.example.GlobalAdminManager { *; }
--keep class com.example.UserBanState { *; }
--keep class com.example.UserBanState$** { *; }
--keep class com.example.AppSettings { *; }
--keep class com.example.DeviceUtils { *; }
--keep class com.example.RewardedAdManager { *; }
--keep class com.example.RewardedAdManager$** { *; }
+# Ad Config & Banner compose host (licensing/security/ad managers obfuscated by R8)
 -keep class com.example.AdConfig { *; }
 -keep class com.example.ui.components.BannerAdViewKt { *; }
 
