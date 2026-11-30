@@ -14,8 +14,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 
-import com.google.android.gms.ads.MobileAds
-import com.google.android.gms.ads.initialization.InitializationStatus
+import com.startapp.sdk.adsbase.StartAppAd
+import com.startapp.sdk.adsbase.StartAppSDK
 
 class OrderMasterApplication : Application() {
 
@@ -26,23 +26,20 @@ class OrderMasterApplication : Application() {
         // 1. Initialize FirebaseApp strictly from authentic configuration or fallback options
         DeviceUtils.ensureFirebaseInitialized(this)
 
-        // 2. Initialize Google Mobile Ads SDK explicitly immediately after Firebase
+        // 2. Initialize Start.io (StartApp) In-App SDK immediately after Firebase
         try {
-            if (!DeviceUtils.isUnitTestEnvironment()) {
+            if (!DeviceUtils.isUnitTestEnvironment() && !DeviceUtils.isEmulator()) {
+                StartAppSDK.init(this, AdConfig.STARTIO_APP_ID, false)
+                StartAppAd.disableSplash()
                 if (BuildConfig.DEBUG) {
-                    val requestConfig = com.google.android.gms.ads.RequestConfiguration.Builder()
-                        .setTestDeviceIds(listOf(com.google.android.gms.ads.AdRequest.DEVICE_ID_EMULATOR))
-                        .build()
-                    MobileAds.setRequestConfiguration(requestConfig)
+                    StartAppSDK.setTestAdsEnabled(true)
                 }
-                MobileAds.initialize(this) { initializationStatus: InitializationStatus ->
-                    Log.i("OrderMasterApp", "AdMob SDK Initialized: $initializationStatus")
-                }
+                Log.i(TAG, "Start.io SDK Initialized (App ID: ${AdConfig.STARTIO_APP_ID}, returnAds=false)")
             } else {
-                Log.d("OrderMasterApp", "Skipping MobileAds initialization in unit test environment.")
+                Log.d(TAG, "Skipping Start.io SDK initialization in unit test/emulator environment.")
             }
         } catch (e: Throwable) {
-            Log.w("OrderMasterApp", "Failed to initialize Google Mobile Ads: ${e.message}")
+            Log.w(TAG, "Failed to initialize Start.io SDK: ${e.message}")
         }
 
         // 3. Initialize App Check in strict sequence

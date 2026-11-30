@@ -4,25 +4,24 @@ import android.app.Activity
 import android.content.Context
 import android.net.ConnectivityManager
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import android.widget.Toast
-import com.google.android.gms.ads.AdError
-import com.google.android.gms.ads.AdRequest
-import com.google.android.gms.ads.FullScreenContentCallback
-import com.google.android.gms.ads.LoadAdError
-import com.google.android.gms.ads.OnUserEarnedRewardListener
-import com.google.android.gms.ads.rewarded.RewardedAd
-import com.google.android.gms.ads.rewarded.RewardedAdLoadCallback
+import com.startapp.sdk.adsbase.Ad
+import com.startapp.sdk.adsbase.StartAppAd
+import com.startapp.sdk.adsbase.adlisteners.AdDisplayListener
+import com.startapp.sdk.adsbase.adlisteners.AdEventListener
+import com.startapp.sdk.adsbase.adlisteners.VideoListener
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.util.Locale
 
 /**
- * RewardedAdManager - Singleton manager for loading and showing AdMob Rewarded Video Ads.
- * Production Ad Unit IDs are attempted first; in DEBUG builds, falls back to official test ads.
- * Handles ERROR_CODE_NO_FILL, network/timeout failures, and Private DNS ad-blockers gracefully
- * without infinite loading spinners.
+ * RewardedAdManager - Singleton manager for loading and showing Start.io Rewarded Video Ads.
+ * Handles NO_FILL / empty responses, network/timeout failures, and Private DNS ad-blockers
+ * gracefully without infinite loading spinners.
  */
 object RewardedAdManager {
     private const val TAG = "RewardedAdManager"
@@ -32,21 +31,14 @@ object RewardedAdManager {
     const val LOADING_USER_MESSAGE = "Loading video ad... Please try again in a moment."
     internal const val LOAD_TIMEOUT_MS = 15_000L
 
-    // Delegated to centralized AdConfig (switches between official test ID in DEBUG and production in RELEASE)
-    val TEST_AD_UNIT_ID: String
-        get() = AdConfig.TEST_REWARDED_AD_UNIT_ID
-
-    val REWARDED_AD_UNIT_ID: String
-        get() = AdConfig.rewardedAdUnitId
-
     @Volatile
-    private var rewardedAd: RewardedAd? = null
+    private var startAppAd: StartAppAd? = null
 
     @Volatile
     private var isLoading = false
 
     @Volatile
-    private var isLoadedAdFallback = false
+    private var mockLoadedForTesting = false
 
     private val _isLoadingState = MutableStateFlow(false)
     val isLoadingState: StateFlow<Boolean> = _isLoadingState.asStateFlow()
@@ -63,7 +55,7 @@ object RewardedAdManager {
     /**
      * Checks if a rewarded ad is currently cached and ready to be shown.
      */
-    fun isAdLoaded(): Boolean = rewardedAd != null
+    fun isAdLoaded(): Boolean = mockLoadedForTesting || (startAppAd?.isReady == true)
 
     /**
      * Checks if an ad request is currently in progress.
@@ -78,13 +70,14 @@ object RewardedAdManager {
         }
     }
 
-    private val mainHandler by lazy { android.os.Handler(android.os.Looper.getMainLooper()) }
+    private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
     private var retryCount = 0
     private const val MAX_RETRIES = 3
 
     private val loadTimeoutRunnable = Runnable {
-        if (isLoading && rewardedAd == null) {
-            Log.w(TAG, "RewardedAd load timed out after ${LOAD_TIMEOUT_MS}ms; stopping spinner with retry fallback.")
+        if (isLoading && !isAdLoaded()) {
+            Log.w(TAG, "Start.io RewardedAd load timed out after ${LOAD_TIMEOUT_MS}ms; stopping spinner with retry fallback.")
+            startAppAd = null
             isLoading = false
             _isLoadingState.value = false
             _isAdFailedState.value = true
@@ -120,50 +113,82 @@ object RewardedAdManager {
         }.getOrDefault(false)
     }
 
-    internal fun classifyErrorMessage(errorCode: Int, hasPrivateDns: Boolean = false): String {
+    internal fun isNoFillErrorMessage(errorMessage: String?): Boolean {
+        val msg = errorMessage?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        return msg.contains("no fill") ||
+            msg.contains("nofill") ||
+            msg.contains("empty response") ||
+            msg.contains("no ad")
+    }
+
+    internal fun isNetworkErrorMessage(errorMessage: String?): Boolean {
+        val msg = errorMessage?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        return msg.contains("network") ||
+            msg.contains("connect") ||
+            msg.contains("timeout") ||
+            msg.contains("timed out") ||
+            msg.contains("host") ||
+            msg.contains("dns") ||
+            msg.contains("internet")
+    }
+
+    internal fun classifyErrorMessage(errorMessage: String?, hasPrivateDns: Boolean = false): String {
         return when {
-            hasPrivateDns || errorCode == AdRequest.ERROR_CODE_NETWORK_ERROR -> NETWORK_OR_DNS_USER_MESSAGE
-            errorCode == AdRequest.ERROR_CODE_NO_FILL -> NO_FILL_USER_MESSAGE
+            hasPrivateDns || isNetworkErrorMessage(errorMessage) -> NETWORK_OR_DNS_USER_MESSAGE
+            isNoFillErrorMessage(errorMessage) -> NO_FILL_USER_MESSAGE
             else -> NETWORK_OR_DNS_USER_MESSAGE
         }
     }
 
-    /**
-     * Pre-caches a Rewarded Ad using the AdMob SDK on background worker threads.
-     * Safe to call multiple times; will not re-trigger if an ad is already loaded or in-flight.
-     * First attempts production ad unit; in DEBUG builds, falls back to the official test unit.
-     */
-    fun loadAd(context: Context) {
-        retryCount = 0
-        loadWithAdUnit(context.applicationContext, REWARDED_AD_UNIT_ID, isFallback = false)
+    internal fun shouldRetryAfterFailure(isNoFill: Boolean, isDebugBuild: Boolean): Boolean {
+        return !(isNoFill && !isDebugBuild)
     }
 
     /**
-     * Cancels any stalled timer/retry and initiates a fresh RewardedAd load on 1-tap user Retry.
+     * Pre-caches a Start.io Rewarded Video Ad.
+     * Safe to call multiple times; will not re-trigger if an ad is already loaded or in-flight.
+     */
+    fun loadAd(context: Context) {
+        retryCount = 0
+        loadInternal(context.applicationContext)
+    }
+
+    /**
+     * Cancels any stalled timer/retry and initiates a fresh Start.io RewardedAd load on 1-tap user Retry.
      */
     fun forceRetryLoadAd(context: Context) {
         if (!isUnitTestEnvironment()) {
             mainHandler.removeCallbacksAndMessages(null)
         }
-        rewardedAd = null
+        startAppAd = null
+        mockLoadedForTesting = false
         isLoading = false
-        isLoadedAdFallback = false
         retryCount = 0
         _isLoadingState.value = false
         _isNoFillState.value = false
         _isAdFailedState.value = false
         _lastErrorMessage.value = null
-        loadWithAdUnit(context.applicationContext, REWARDED_AD_UNIT_ID, isFallback = false)
+        loadInternal(context.applicationContext)
     }
 
-    private fun loadWithAdUnit(appContext: Context, adUnitToLoad: String, isFallback: Boolean) {
-        if (isLoading || rewardedAd != null) {
-            Log.d(TAG, "RewardedAd already loaded or loading in progress.")
+    private fun loadInternal(appContext: Context) {
+        if (isLoading || isAdLoaded()) {
+            Log.d(TAG, "Start.io RewardedAd already loaded or loading in progress.")
             return
         }
 
         if (isUnitTestEnvironment()) {
-            Log.d(TAG, "Skipping RewardedAd.load in unit test environment.")
+            Log.d(TAG, "Skipping Start.io RewardedAd.load in unit test environment.")
+            return
+        }
+
+        if (DeviceUtils.isEmulator()) {
+            Log.d(TAG, "Skipping Start.io RewardedAd.load on emulator to prevent WebView renderer crashes.")
+            isLoading = false
+            _isLoadingState.value = false
+            _isNoFillState.value = true
+            _isAdFailedState.value = true
+            _lastErrorMessage.value = NO_FILL_USER_MESSAGE
             return
         }
 
@@ -178,162 +203,164 @@ object RewardedAdManager {
         mainHandler.postDelayed(loadTimeoutRunnable, LOAD_TIMEOUT_MS)
 
         try {
-            val adRequest = AdRequest.Builder().build()
-            Log.d(TAG, "Requesting RewardedAd with adUnitId: $adUnitToLoad (isFallback=$isFallback, privateDns=$privateDnsSuspected)")
-
-            RewardedAd.load(
-                appContext,
-                adUnitToLoad,
-                adRequest,
-                object : RewardedAdLoadCallback() {
-                    override fun onAdLoaded(ad: RewardedAd) {
+            Log.d(TAG, "Requesting Start.io RewardedAd (appId=${AdConfig.STARTIO_APP_ID}, privateDns=$privateDnsSuspected)")
+            val ad = StartAppAd(appContext)
+            ad.loadAd(
+                StartAppAd.AdMode.REWARDED_VIDEO,
+                object : AdEventListener {
+                    override fun onReceiveAd(receivedAd: Ad) {
                         mainHandler.removeCallbacks(loadTimeoutRunnable)
-                        rewardedAd = ad
-                        isLoadedAdFallback = isFallback
+                        startAppAd = ad
                         isLoading = false
                         _isLoadingState.value = false
                         _isNoFillState.value = false
                         _isAdFailedState.value = false
                         _lastErrorMessage.value = null
                         retryCount = 0
-                        Log.i(TAG, "RewardedAd loaded successfully with adUnitId: $adUnitToLoad (isFallback=$isFallback)")
+                        Log.i(TAG, "Start.io RewardedAd loaded successfully.")
                     }
 
-                    override fun onAdFailedToLoad(adError: LoadAdError) {
+                    override fun onFailedToReceiveAd(failedAd: Ad?) {
                         mainHandler.removeCallbacks(loadTimeoutRunnable)
-                        rewardedAd = null
-                        isLoadedAdFallback = false
+                        startAppAd = null
                         isLoading = false
                         _isLoadingState.value = false
-                        Log.w(
-                            TAG,
-                            "RewardedAd notice for $adUnitToLoad: ${adError.message} (Code: ${adError.code}, Domain: ${adError.domain})."
-                        )
-                        // Strictly allow test ad fallback ONLY in debug builds
-                        if (BuildConfig.DEBUG && !isFallback && adUnitToLoad != AdConfig.fallbackRewardedAdUnitId) {
-                            Log.i(TAG, "Debug build: Production RewardedAd failed to load. Falling back to test ad unit...")
-                            mainHandler.post {
-                                loadWithAdUnit(appContext, AdConfig.fallbackRewardedAdUnitId, isFallback = true)
-                            }
-                            return
-                        }
+
+                        val rawError = failedAd?.errorMessage ?: ad.errorMessage
+                        Log.w(TAG, "Start.io RewardedAd load notice: '$rawError'")
 
                         val hasDnsBlock = privateDnsSuspected || isPrivateDnsAdBlockerSuspected(appContext)
-                        val isNetworkBlocked = hasDnsBlock || adError.code == AdRequest.ERROR_CODE_NETWORK_ERROR
+                        val isNoFill = isNoFillErrorMessage(rawError)
+                        val isNetworkBlocked = hasDnsBlock || isNetworkErrorMessage(rawError)
 
-                        if (!shouldRetryAfterFailure(adError.code, BuildConfig.DEBUG) || isNetworkBlocked) {
-                            _isNoFillState.value = (adError.code == AdRequest.ERROR_CODE_NO_FILL && !isNetworkBlocked)
+                        if (!shouldRetryAfterFailure(isNoFill, BuildConfig.DEBUG) || isNetworkBlocked) {
+                            _isNoFillState.value = (isNoFill && !isNetworkBlocked)
                             _isAdFailedState.value = true
-                            _lastErrorMessage.value = classifyErrorMessage(adError.code, hasDnsBlock)
+                            _lastErrorMessage.value = classifyErrorMessage(rawError, hasDnsBlock)
                             return
                         }
 
                         if (retryCount < MAX_RETRIES) {
                             retryCount++
                             val delayMs = 5000L * retryCount
-                            Log.d(TAG, "Scheduling RewardedAd auto-retry in ${delayMs / 1000}s (attempt $retryCount of $MAX_RETRIES)...")
+                            Log.d(TAG, "Scheduling Start.io RewardedAd auto-retry in ${delayMs / 1000}s (attempt $retryCount of $MAX_RETRIES)...")
                             mainHandler.postDelayed({
-                                loadWithAdUnit(appContext, adUnitToLoad, isFallback)
+                                loadInternal(appContext)
                             }, delayMs)
                         } else {
-                            _isNoFillState.value = (adError.code == AdRequest.ERROR_CODE_NO_FILL)
+                            _isNoFillState.value = (isNoFill && !hasDnsBlock)
                             _isAdFailedState.value = true
-                            _lastErrorMessage.value = classifyErrorMessage(adError.code, hasDnsBlock)
+                            _lastErrorMessage.value = classifyErrorMessage(rawError, hasDnsBlock)
                         }
                     }
                 }
             )
         } catch (t: Throwable) {
             mainHandler.removeCallbacks(loadTimeoutRunnable)
+            startAppAd = null
             isLoading = false
             _isLoadingState.value = false
             _isAdFailedState.value = true
             _lastErrorMessage.value = NETWORK_OR_DNS_USER_MESSAGE
-            Log.w(TAG, "Notice initiating RewardedAd load for adUnitId $adUnitToLoad: ${t.message}")
+            Log.w(TAG, "Notice initiating Start.io RewardedAd load: ${t.message}")
         }
-    }
-
-    internal fun shouldRetryAfterFailure(errorCode: Int, isDebugBuild: Boolean): Boolean {
-        return !(errorCode == AdRequest.ERROR_CODE_NO_FILL && !isDebugBuild)
     }
 
     /**
-     * Shows the loaded Rewarded Ad in the provided [activity].
-     * If the ad is not yet loaded, informs the user with a clear Toast and triggers a background load.
+     * Shows the loaded Start.io Rewarded Video Ad in the provided [activity].
+     * Grants reward strictly via [VideoListener.onVideoCompleted] and pre-loads the next ad on close/failure.
      */
     fun showAd(activity: Activity, onRewardEarned: () -> Unit) {
-        val ad = rewardedAd
-        if (ad == null || (!BuildConfig.DEBUG && isLoadedAdFallback)) {
-            Log.w(TAG, "Rewarded ad unavailable for production reward payout. Reloading production ad.")
-            rewardedAd = null
-            isLoadedAdFallback = false
+        val ad = startAppAd
+        if (ad == null || !ad.isReady) {
+            Log.w(TAG, "Start.io Rewarded ad unavailable right now. Triggering background reload.")
+            startAppAd = null
             Toast.makeText(activity, getUnavailableMessage(), Toast.LENGTH_SHORT).show()
-            loadAd(activity)
+            loadAd(activity.applicationContext)
             return
         }
 
-        val currentAdIsFallback = isLoadedAdFallback
-        ad.fullScreenContentCallback = object : FullScreenContentCallback() {
-            override fun onAdDismissedFullScreenContent() {
-                Log.d(TAG, "Rewarded ad dismissed by user.")
-                rewardedAd = null
-                isLoadedAdFallback = false
-                loadAd(activity)
-            }
+        // Clear reference immediately to prevent duplicate rapid clicks from showing the same ad twice
+        startAppAd = null
+        val appContext = activity.applicationContext
+        var rewardGranted = false
 
-            override fun onAdFailedToShowFullScreenContent(adError: AdError) {
-                Log.e(
-                    TAG,
-                    "Rewarded ad failed to show: code=${adError.code}, message='${adError.message}', domain='${adError.domain}'"
-                )
-                rewardedAd = null
-                isLoadedAdFallback = false
-                loadAd(activity)
+        ad.setVideoListener(object : VideoListener {
+            override fun onVideoCompleted() {
+                Log.i(TAG, "Start.io Rewarded video completed; delivering user reward.")
+                if (!rewardGranted) {
+                    rewardGranted = true
+                    val deliverReward: () -> Unit = {
+                        try {
+                            onRewardEarned()
+                        } catch (t: Throwable) {
+                            Log.e(TAG, "Error delivering Start.io ad reward: ${t.message}", t)
+                        }
+                    }
+                    if (Looper.myLooper() == Looper.getMainLooper()) {
+                        deliverReward()
+                    } else {
+                        mainHandler.post(deliverReward)
+                    }
+                }
             }
-
-            override fun onAdShowedFullScreenContent() {
-                Log.d(TAG, "Rewarded ad showing fullscreen.")
-            }
-        }
+        })
 
         try {
-            ad.show(activity, OnUserEarnedRewardListener { rewardItem ->
-                Log.i(TAG, "User earned reward: amount=${rewardItem.amount}, type=${rewardItem.type}")
-                if (BuildConfig.DEBUG || !currentAdIsFallback) {
-                    onRewardEarned()
-                } else {
-                    Log.w(TAG, "Blocked reward grant from non-production ad in release build.")
+            val shown = ad.showAd(object : AdDisplayListener {
+                override fun adHidden(hiddenAd: Ad?) {
+                    Log.d(TAG, "Start.io Rewarded ad dismissed by user.")
+                    loadAd(appContext)
                 }
-                rewardedAd = null
-                isLoadedAdFallback = false
-                loadAd(activity)
+
+                override fun adDisplayed(displayedAd: Ad?) {
+                    Log.d(TAG, "Start.io Rewarded ad displayed.")
+                }
+
+                override fun adClicked(clickedAd: Ad?) {
+                    Log.d(TAG, "Start.io Rewarded ad clicked.")
+                }
+
+                override fun adNotDisplayed(notDisplayedAd: Ad?) {
+                    Log.e(
+                        TAG,
+                        "Start.io Rewarded ad failed to display: reason=${notDisplayedAd?.notDisplayedReason}, message='${notDisplayedAd?.errorMessage}'"
+                    )
+                    loadAd(appContext)
+                }
             })
+
+            if (!shown) {
+                Log.w(TAG, "Start.io StartAppAd.showAd() returned false.")
+                Toast.makeText(activity, getUnavailableMessage(), Toast.LENGTH_SHORT).show()
+                loadAd(appContext)
+            }
         } catch (t: Throwable) {
-            Log.e(TAG, "Exception showing RewardedAd: ${t.message}", t)
-            rewardedAd = null
-            isLoadedAdFallback = false
-            loadAd(activity)
+            Log.e(TAG, "Exception showing Start.io RewardedAd: ${t.message}", t)
+            Toast.makeText(activity, getUnavailableMessage(), Toast.LENGTH_SHORT).show()
+            loadAd(appContext)
         }
     }
 
     private fun isUnitTestEnvironment(): Boolean = DeviceUtils.isUnitTestEnvironment()
 
     internal fun simulateLoadFailureForTesting(
-        errorCode: Int,
+        errorMessage: String?,
         isDebugBuild: Boolean = false,
         hasPrivateDns: Boolean = false
     ) {
-        rewardedAd = null
-        isLoadedAdFallback = false
+        startAppAd = null
+        mockLoadedForTesting = false
         isLoading = false
         _isLoadingState.value = false
         _isAdFailedState.value = true
-        if (!shouldRetryAfterFailure(errorCode, isDebugBuild) || errorCode == AdRequest.ERROR_CODE_NO_FILL) {
+        val isNoFill = isNoFillErrorMessage(errorMessage)
+        if (!shouldRetryAfterFailure(isNoFill, isDebugBuild) || isNoFill) {
             _isNoFillState.value = !hasPrivateDns
             _lastErrorMessage.value = if (hasPrivateDns) NETWORK_OR_DNS_USER_MESSAGE else NO_FILL_USER_MESSAGE
         } else {
             _isNoFillState.value = false
-            _lastErrorMessage.value = classifyErrorMessage(errorCode, hasPrivateDns)
+            _lastErrorMessage.value = classifyErrorMessage(errorMessage, hasPrivateDns)
         }
     }
 
@@ -341,10 +368,10 @@ object RewardedAdManager {
      * Testing hook to set/clear cached ad state in unit tests without invoking native SDK.
      */
     internal fun setMockLoadedForTesting(isLoaded: Boolean) {
+        mockLoadedForTesting = isLoaded
         if (!isLoaded) {
-            rewardedAd = null
+            startAppAd = null
             isLoading = false
-            isLoadedAdFallback = false
             _isLoadingState.value = false
             _isNoFillState.value = false
             _isAdFailedState.value = false
@@ -353,4 +380,3 @@ object RewardedAdManager {
         }
     }
 }
-

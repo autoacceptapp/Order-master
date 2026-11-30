@@ -467,8 +467,7 @@ class PaymentVerificationTest {
     @Test
     fun testRewardedAdManagerConfigurationAndSafety() {
         val context: Context = ApplicationProvider.getApplicationContext()
-        assertEquals(AdConfig.rewardedAdUnitId, RewardedAdManager.REWARDED_AD_UNIT_ID)
-        assertEquals("ca-app-pub-3940256099942544/5224354917", RewardedAdManager.TEST_AD_UNIT_ID)
+        assertEquals("210550153", AdConfig.STARTIO_APP_ID)
         RewardedAdManager.loadAd(context)
         assertFalse(RewardedAdManager.isAdLoaded())
 
@@ -505,15 +504,15 @@ class PaymentVerificationTest {
             assertFalse(RewardedAdManager.isNoFillState.value)
             assertEquals(RewardedAdManager.LOADING_USER_MESSAGE, RewardedAdManager.getUnavailableMessage())
 
-            // In release builds (!isDebugBuild), ERROR_CODE_NO_FILL (3) must stop auto-retries and surface friendly message
+            // In release builds (!isDebugBuild), NO_FILL / Empty Response must stop auto-retries and surface friendly message
             assertFalse(
                 RewardedAdManager.shouldRetryAfterFailure(
-                    com.google.android.gms.ads.AdRequest.ERROR_CODE_NO_FILL,
+                    isNoFill = true,
                     isDebugBuild = false
                 )
             )
             RewardedAdManager.simulateLoadFailureForTesting(
-                com.google.android.gms.ads.AdRequest.ERROR_CODE_NO_FILL,
+                errorMessage = "Empty Response",
                 isDebugBuild = false
             )
             assertTrue(RewardedAdManager.isNoFillState.value)
@@ -1301,7 +1300,7 @@ class PaymentVerificationTest {
 
             // Network error / Private DNS surfaces friendly Hinglish guidance and clears spinner
             RewardedAdManager.simulateLoadFailureForTesting(
-                com.google.android.gms.ads.AdRequest.ERROR_CODE_NETWORK_ERROR,
+                errorMessage = "Network Error",
                 isDebugBuild = false,
                 hasPrivateDns = true
             )

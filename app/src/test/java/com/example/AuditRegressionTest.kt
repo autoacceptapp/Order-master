@@ -153,7 +153,7 @@ class AuditRegressionTest {
     }
 
     @Test
-    fun `merged manifest strips privacy sandbox adservices permissions to prevent MEASUREMENT_SERVICE onNullBinding`() {
+    fun `merged manifest configures Start io SDK and avoids unused adservices attribution and ad id permissions`() {
         @Suppress("DEPRECATION")
         val packageInfo = context.packageManager.getPackageInfo(
             context.packageName,
@@ -162,7 +162,15 @@ class AuditRegressionTest {
         val requested = packageInfo.requestedPermissions?.toSet() ?: emptySet()
         assertFalse(requested.contains("android.permission.ACCESS_ADSERVICES_ATTRIBUTION"))
         assertFalse(requested.contains("android.permission.ACCESS_ADSERVICES_AD_ID"))
-        assertFalse(requested.contains("android.permission.ACCESS_ADSERVICES_TOPICS"))
+        assertTrue(requested.contains("com.google.android.gms.permission.AD_ID"))
+
+        val appInfo = context.packageManager.getApplicationInfo(
+            context.packageName,
+            android.content.pm.PackageManager.GET_META_DATA
+        )
+        val metaData = appInfo.metaData
+        assertEquals(AdConfig.STARTIO_APP_ID, metaData?.get("com.startapp.sdk.APPLICATION_ID")?.toString())
+        assertEquals(false, metaData?.getBoolean("com.startapp.sdk.RETURN_ADS_ENABLED", true))
     }
 
     @Test

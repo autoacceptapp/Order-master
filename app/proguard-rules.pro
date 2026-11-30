@@ -73,9 +73,9 @@
 -keep class com.google.android.libraries.identity.googleid.** { *; }
 -dontwarn androidx.credentials.**
 
-# Google Mobile Ads (AdMob)
--keep class com.google.android.gms.ads.** { *; }
--dontwarn com.google.android.gms.ads.**
+# Start.io (StartApp) In-App Ads SDK
+-keep class com.startapp.** { *; }
+-dontwarn com.startapp.**
 
 # ViewModel & Android Architecture Components
 -keepclassmembers class * extends androidx.lifecycle.ViewModel {
