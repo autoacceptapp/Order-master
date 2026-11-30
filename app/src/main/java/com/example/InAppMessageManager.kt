@@ -1,9 +1,16 @@
 package com.example
 
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
+import android.content.Intent
 import android.content.SharedPreferences
+import android.os.Build
 import android.util.Log
 import androidx.annotation.VisibleForTesting
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
 import com.example.auth.GoogleAuthManager
 import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
@@ -30,7 +37,8 @@ data class InAppMessage(
     val title: String,
     val message: String,
     val targetUid: String? = null,
-    val timestamp: Long = 0L
+    val timestamp: Long = 0L,
+    val displayType: String? = null
 )
 
 /**
@@ -40,13 +48,17 @@ data class InAppMessage(
  * 1. Global Messages (`global_messages` collection) -> broadcast to all users, with strict
  *    defense-in-depth `targetUid` filtering (allows only blank/null, "ALL", or current user's UID).
  * 2. Targeted Messages (`users/{uid}/messages` subcollection) -> specific to current user.
- * 3. Deduplicates by `messageId` across both streams and records dismissed IDs in SharedPreferences.
+ * 3. Deduplicates by `messageId` across both streams and records dismissed/notified IDs in SharedPreferences.
  */
 object InAppMessageManager {
 
     private const val TAG = "InAppMessageManager"
     private const val PREFS_NAME = "in_app_messages_prefs"
     private const val KEY_DISMISSED_IDS = "dismissed_message_ids"
+    private const val KEY_NOTIFIED_IDS = "notified_msg_ids"
+    private const val ADMIN_NOTIFICATION_ID_BASE = 20_000
+    private const val ADMIN_NOTIFICATION_ID_MOD = 10_000
+    const val EXTRA_ADMIN_MESSAGE_ID = "extra_admin_message_id"
 
     private const val COLL_GLOBAL_MESSAGES = "global_messages"
     private const val COLL_USERS = "users"
@@ -69,6 +81,9 @@ object InAppMessageManager {
 
     // Cache of dismissed message IDs
     private val dismissedIds = mutableSetOf<String>()
+
+    // Cache of message IDs already posted to the Android system status bar
+    private val notifiedIds = mutableSetOf<String>()
 
     // Current message to display as an AlertDialog popup
     private val _activeMessage = MutableStateFlow<InAppMessage?>(null)
@@ -119,6 +134,19 @@ object InAppMessageManager {
         return !normalizedResolved.isNullOrEmpty() && normalizedTarget == normalizedResolved
     }
 
+    @VisibleForTesting
+    internal fun shouldPostSystemNotification(isUserMessage: Boolean, displayType: String?): Boolean {
+        val normalized = displayType?.trim()?.uppercase()
+        if (normalized == "SYSTEM_NOTIFICATION" || normalized == "BOTH") return true
+        if (normalized == "IN_APP_ONLY") return false
+        return isUserMessage
+    }
+
+    @VisibleForTesting
+    internal fun computeNotificationId(messageId: String): Int {
+        return ADMIN_NOTIFICATION_ID_BASE + ((messageId.hashCode() and 0x7FFFFFFF) % ADMIN_NOTIFICATION_ID_MOD)
+    }
+
     /**
      * Parses, recipient-filters, and enqueues a document from `global_messages`.
      * Returns `true` if the message was accepted and enqueued, or `false` if silently dropped,
@@ -131,7 +159,8 @@ object InAppMessageManager {
         message: String?,
         targetUid: String?,
         timestamp: Long,
-        currentUid: String?
+        currentUid: String?,
+        displayType: String? = null
     ): Boolean {
         val cleanId = id.trim()
         val cleanMessage = message?.trim().orEmpty()
@@ -147,9 +176,14 @@ object InAppMessageManager {
             title = title?.trim()?.takeIf { it.isNotEmpty() } ?: "Announcement",
             message = cleanMessage,
             targetUid = targetUid?.trim(),
-            timestamp = timestamp
+            timestamp = timestamp,
+            displayType = displayType?.trim()?.takeIf { it.isNotEmpty() }
         )
-        return enqueueMessage(inAppMsg)
+        val enqueued = enqueueMessage(inAppMsg)
+        if (enqueued && shouldPostSystemNotification(isUserMessage = false, displayType = inAppMsg.displayType)) {
+            postSystemNotificationIfNeeded(inAppMsg)
+        }
+        return enqueued
     }
 
     /**
@@ -164,7 +198,8 @@ object InAppMessageManager {
         targetUid: String?,
         timestamp: Long,
         currentUid: String,
-        resolvedUserDocId: String? = null
+        resolvedUserDocId: String? = null,
+        displayType: String? = null
     ): Boolean {
         val cleanId = id.trim()
         val cleanMessage = message?.trim().orEmpty()
@@ -181,14 +216,19 @@ object InAppMessageManager {
             title = title?.trim()?.takeIf { it.isNotEmpty() } ?: "Direct Message",
             message = cleanMessage,
             targetUid = targetUid?.trim()?.takeIf { it.isNotEmpty() } ?: cleanCurrentUid,
-            timestamp = timestamp
+            timestamp = timestamp,
+            displayType = displayType?.trim()?.takeIf { it.isNotEmpty() }
         )
-        return enqueueMessage(inAppMsg)
+        val enqueued = enqueueMessage(inAppMsg)
+        if (enqueued && shouldPostSystemNotification(isUserMessage = true, displayType = inAppMsg.displayType)) {
+            postSystemNotificationIfNeeded(inAppMsg)
+        }
+        return enqueued
     }
 
     /**
      * Initializes the manager with the application context.
-     * Loads dismissed IDs from SharedPreferences and sets up Firestore real-time listeners.
+     * Loads dismissed and notified IDs from SharedPreferences and sets up Firestore real-time listeners.
      */
     fun init(context: Context) {
         val ctx = context.applicationContext
@@ -196,6 +236,7 @@ object InAppMessageManager {
 
         if (isInitialized.compareAndSet(false, true)) {
             loadDismissedIds(ctx)
+            loadNotifiedIds(ctx)
 
             // Observe auth state and resolvedUserDocId strictly so Firestore listeners track in-place doc replacements
             scope.launch {
@@ -240,6 +281,15 @@ object InAppMessageManager {
         }
     }
 
+    private fun loadNotifiedIds(context: Context) {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val savedSet = prefs.getStringSet(KEY_NOTIFIED_IDS, emptySet()) ?: emptySet()
+        synchronized(notifiedIds) {
+            notifiedIds.clear()
+            notifiedIds.addAll(savedSet)
+        }
+    }
+
     private fun markMessageDismissedLocally(messageId: String) {
         val snapshotSet = synchronized(dismissedIds) {
             dismissedIds.add(messageId)
@@ -250,9 +300,113 @@ object InAppMessageManager {
         prefs.edit().putStringSet(KEY_DISMISSED_IDS, snapshotSet).apply()
     }
 
+    private fun markMessageNotifiedLocally(messageId: String) {
+        val snapshotSet = synchronized(notifiedIds) {
+            notifiedIds.add(messageId)
+            notifiedIds.toSet()
+        }
+        val ctx = appContext ?: return
+        val prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit().putStringSet(KEY_NOTIFIED_IDS, snapshotSet).apply()
+    }
+
     fun isMessageDismissed(messageId: String): Boolean {
         return synchronized(dismissedIds) {
             dismissedIds.contains(messageId)
+        }
+    }
+
+    fun isMessageNotified(messageId: String): Boolean {
+        return synchronized(notifiedIds) {
+            notifiedIds.contains(messageId)
+        }
+    }
+
+    private fun ensureAdminNotificationChannel(context: Context) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            try {
+                val nm = context.getSystemService(NotificationManager::class.java) ?: return
+                if (nm.getNotificationChannel(OrderMasterApplication.ADMIN_MESSAGES_CHANNEL_ID) == null) {
+                    val channel = NotificationChannel(
+                        OrderMasterApplication.ADMIN_MESSAGES_CHANNEL_ID,
+                        "Admin & Support Alerts",
+                        NotificationManager.IMPORTANCE_HIGH
+                    ).apply {
+                        description = "Important announcements, direct admin notices, and support ticket replies"
+                        enableLights(true)
+                        enableVibration(true)
+                        setShowBadge(true)
+                    }
+                    nm.createNotificationChannel(channel)
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Unable to ensure admin notification channel: ${e.message}")
+            }
+        }
+    }
+
+    @VisibleForTesting
+    internal fun postSystemNotificationIfNeeded(message: InAppMessage): Boolean {
+        if (message.id.isBlank() || message.message.isBlank()) return false
+        if (isMessageDismissed(message.id) || isMessageNotified(message.id)) return false
+
+        val ctx = appContext ?: return false
+        return try {
+            if (!PermissionUtils.areNotificationsEnabled(ctx)) {
+                Log.d(TAG, "Skipping system notification for ${message.id}: POST_NOTIFICATIONS not granted.")
+                return false
+            }
+
+            ensureAdminNotificationChannel(ctx)
+
+            val notificationId = computeNotificationId(message.id)
+            val launchIntent = Intent(ctx, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP
+                putExtra(EXTRA_ADMIN_MESSAGE_ID, message.id)
+            }
+            val pendingIntent = PendingIntent.getActivity(
+                ctx,
+                notificationId,
+                launchIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+
+            val notification = NotificationCompat.Builder(ctx, OrderMasterApplication.ADMIN_MESSAGES_CHANNEL_ID)
+                .setSmallIcon(R.drawable.ic_notification_bolt)
+                .setContentTitle(message.title)
+                .setContentText(message.message)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(message.message))
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setDefaults(NotificationCompat.DEFAULT_ALL)
+                .setAutoCancel(true)
+                .setContentIntent(pendingIntent)
+                .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                .build()
+
+            NotificationManagerCompat.from(ctx).notify(notificationId, notification)
+            markMessageNotifiedLocally(message.id)
+            Log.i(TAG, "Posted system notification for admin/support message: ${message.id}")
+            true
+        } catch (se: SecurityException) {
+            Log.w(TAG, "SecurityException posting system notification for ${message.id}: ${se.message}")
+            false
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to post system notification for ${message.id}: ${e.message}")
+            false
+        }
+    }
+
+    private fun cancelSystemNotification(messageId: String) {
+        val ctx = appContext ?: return
+        try {
+            NotificationManagerCompat.from(ctx).cancel(computeNotificationId(messageId))
+        } catch (se: SecurityException) {
+            Log.w(TAG, "SecurityException cancelling notification for $messageId: ${se.message}")
+        } catch (e: Exception) {
+            Log.w(TAG, "Unable to cancel notification for $messageId: ${e.message}")
         }
     }
 
@@ -264,6 +418,8 @@ object InAppMessageManager {
      */
     fun dismissMessage(messageId: String) {
         markMessageDismissedLocally(messageId)
+        markMessageNotifiedLocally(messageId)
+        cancelSystemNotification(messageId)
 
         synchronized(queueLock) {
             pendingQueue.removeAll { it.id == messageId }
@@ -374,13 +530,15 @@ object InAppMessageManager {
                             val timestamp = doc.getTimestamp("timestamp")?.toDate()?.time
                                 ?: doc.getLong("timestamp")
                                 ?: 0L
+                            val displayType = doc.getString("displayType")
                             processGlobalMessageDocument(
                                 id = doc.id,
                                 title = doc.getString("title"),
                                 message = doc.getString("message"),
                                 targetUid = doc.getString("targetUid"),
                                 timestamp = timestamp,
-                                currentUid = liveCurrentUid
+                                currentUid = liveCurrentUid,
+                                displayType = displayType
                             )
                         }
                     }
@@ -448,6 +606,7 @@ object InAppMessageManager {
                             val timestamp = doc.getTimestamp("timestamp")?.toDate()?.time
                                 ?: doc.getLong("timestamp")
                                 ?: 0L
+                            val displayType = doc.getString("displayType")
                             processUserMessageDocument(
                                 id = doc.id,
                                 title = doc.getString("title"),
@@ -455,7 +614,8 @@ object InAppMessageManager {
                                 targetUid = doc.getString("targetUid"),
                                 timestamp = timestamp,
                                 currentUid = authUid,
-                                resolvedUserDocId = targetDocId
+                                resolvedUserDocId = targetDocId,
+                                displayType = displayType
                             )
                         }
                     }
@@ -487,6 +647,13 @@ object InAppMessageManager {
     }
 
     @VisibleForTesting
+    internal fun reloadPersistedIdsForTesting(context: Context) {
+        appContext = context.applicationContext
+        loadDismissedIds(context.applicationContext)
+        loadNotifiedIds(context.applicationContext)
+    }
+
+    @VisibleForTesting
     internal fun resetForTesting(context: Context? = null, bypassUiDelay: Boolean = true) {
         stopGlobalMessageListener()
         stopUserMessageListener()
@@ -497,6 +664,9 @@ object InAppMessageManager {
         }
         synchronized(dismissedIds) {
             dismissedIds.clear()
+        }
+        synchronized(notifiedIds) {
+            notifiedIds.clear()
         }
         if (context != null) {
             appContext = context.applicationContext

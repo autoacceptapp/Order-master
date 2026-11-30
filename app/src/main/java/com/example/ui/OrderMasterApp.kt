@@ -827,6 +827,9 @@ fun OrderMasterApp(
         }
         }
 
+        // Global In-App Announcements & Direct/Support Admin Messages Popup
+        InAppMessageDialog()
+
         // Global Service Offline / User Ban Blocking Overlay (renders on top of ALL screens including Loading)
         GlobalBlockingOverlay()
     }

@@ -1,5 +1,8 @@
 package com.example
 
+import android.Manifest
+import android.app.Application
+import android.app.NotificationManager
 import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
@@ -14,10 +17,12 @@ import com.example.support.SupportTicketItem
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import java.io.File
 import java.io.FileOutputStream
@@ -182,5 +187,90 @@ class SupportSystemTest {
         assertTrue(rulesText.contains("request.resource.data.status == 'OPEN'"))
         assertTrue(rulesText.contains("request.resource.data.screenshotBase64.size() <= 280000"))
         assertTrue(rulesText.contains("allow update, delete: if isAdmin();"))
+    }
+
+    @Test
+    fun `OrderMasterApplication registers high-importance admin_messages_alerts channel`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val nm = context.getSystemService(NotificationManager::class.java)
+        val channel = nm.getNotificationChannel(OrderMasterApplication.ADMIN_MESSAGES_CHANNEL_ID)
+        assertNotNull("Expected admin_messages_alerts channel to be registered", channel)
+        assertEquals("admin_messages_alerts", channel.id)
+        assertEquals("Admin & Support Alerts", channel.name.toString())
+        assertEquals(NotificationManager.IMPORTANCE_HIGH, channel.importance)
+    }
+
+    @Test
+    fun `InAppMessageManager posts status-bar notifications for user messages and SYSTEM_NOTIFICATION without re-firing after restart`() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        val nm = app.getSystemService(NotificationManager::class.java)
+        val shadowNm = shadowOf(nm)
+        nm.cancelAll()
+
+        InAppMessageManager.resetForTesting(app, bypassUiDelay = true)
+        try {
+            // 1. Routine global announcement (no displayType) -> popup queued, no system notification
+            assertTrue(
+                InAppMessageManager.processGlobalMessageDocument(
+                    id = "global_popup_1",
+                    title = "Tip",
+                    message = "Keep battery unrestricted.",
+                    targetUid = "ALL",
+                    timestamp = 1_000L,
+                    currentUid = "uid_1"
+                )
+            )
+            assertFalse(InAppMessageManager.isMessageNotified("global_popup_1"))
+            assertEquals(0, shadowNm.allNotifications.size)
+
+            // 2. Global message with displayType == SYSTEM_NOTIFICATION -> posts system notification
+            assertTrue(
+                InAppMessageManager.processGlobalMessageDocument(
+                    id = "global_sys_2",
+                    title = "Maintenance Alert",
+                    message = "Scheduled maintenance at midnight.",
+                    targetUid = "ALL",
+                    timestamp = 2_000L,
+                    currentUid = "uid_1",
+                    displayType = "SYSTEM_NOTIFICATION"
+                )
+            )
+            assertTrue(InAppMessageManager.isMessageNotified("global_sys_2"))
+            assertEquals(1, shadowNm.allNotifications.size)
+
+            // 3. Direct / support user message -> posts system notification on ADMIN_MESSAGES_CHANNEL_ID
+            assertTrue(
+                InAppMessageManager.processUserMessageDocument(
+                    id = "support_reply_3",
+                    title = "Support Reply",
+                    message = "Aapka UTR verify ho gaya hai.",
+                    targetUid = "uid_1",
+                    timestamp = 3_000L,
+                    currentUid = "uid_1"
+                )
+            )
+            assertTrue(InAppMessageManager.isMessageNotified("support_reply_3"))
+            assertEquals(2, shadowNm.allNotifications.size)
+            assertTrue(
+                shadowNm.allNotifications.all { it.channelId == OrderMasterApplication.ADMIN_MESSAGES_CHANNEL_ID }
+            )
+
+            // 4. Simulated app restart: persisted notified_msg_ids prevents re-firing old system notifications
+            nm.cancelAll()
+            InAppMessageManager.reloadPersistedIdsForTesting(app)
+            val rePosted = InAppMessageManager.postSystemNotificationIfNeeded(
+                InAppMessage(
+                    id = "support_reply_3",
+                    title = "Support Reply",
+                    message = "Aapka UTR verify ho gaya hai.",
+                    targetUid = "uid_1"
+                )
+            )
+            assertFalse("Restart must not re-fire already notified message", rePosted)
+            assertEquals(0, shadowNm.allNotifications.size)
+        } finally {
+            InAppMessageManager.resetForTesting(app, bypassUiDelay = false)
+        }
     }
 }

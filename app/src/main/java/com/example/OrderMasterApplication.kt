@@ -95,9 +95,21 @@ class OrderMasterApplication : Application() {
                     enableVibration(true)
                 }
 
+                val adminMessagesChannel = android.app.NotificationChannel(
+                    ADMIN_MESSAGES_CHANNEL_ID,
+                    "Admin & Support Alerts",
+                    android.app.NotificationManager.IMPORTANCE_HIGH
+                ).apply {
+                    description = "Important announcements, direct admin notices, and support ticket replies"
+                    enableLights(true)
+                    enableVibration(true)
+                    setShowBadge(true)
+                }
+
                 nm.createNotificationChannel(overlayChannel)
                 nm.createNotificationChannel(updateChannel)
                 nm.createNotificationChannel(serviceAlertChannel)
+                nm.createNotificationChannel(adminMessagesChannel)
                 Log.d(TAG, "Notification channels pre-registered successfully.")
             } catch (e: Exception) {
                 Log.w(TAG, "Notification channel pre-registration notice: ${e.message}")
@@ -212,5 +224,6 @@ class OrderMasterApplication : Application() {
 
     companion object {
         private const val TAG = "OrderMasterApplication"
+        const val ADMIN_MESSAGES_CHANNEL_ID = "admin_messages_alerts"
     }
 }

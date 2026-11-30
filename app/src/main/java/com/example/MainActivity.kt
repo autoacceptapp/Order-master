@@ -49,8 +49,6 @@ import androidx.compose.ui.window.DialogProperties
 import com.example.data.repository.AppConfig
 import com.example.data.repository.AppConfigRepository
 import androidx.lifecycle.lifecycleScope
-import com.example.ui.components.resolveInAppMessageCategoryLabel
-import com.example.ui.components.resolveInAppMessageIcon
 import com.example.ui.screens.OnboardingScreen
 import com.example.ui.screens.SplashScreen
 import com.example.ui.theme.CaptainAutoAcceptTheme
@@ -296,68 +294,8 @@ class MainActivity : ComponentActivity() {
                     // Prioritized single-dialog gate so modal popups never stack on cold launch
                     when {
                         activeMessage != null -> {
-                            val message = activeMessage!!
-                            val categoryLabel = resolveInAppMessageCategoryLabel(message.targetUid)
-                            AlertDialog(
-                                onDismissRequest = {
-                                    InAppMessageManager.dismissMessage(message.id)
-                                },
-                                properties = DialogProperties(
-                                    dismissOnBackPress = true,
-                                    dismissOnClickOutside = true,
-                                    usePlatformDefaultWidth = false
-                                ),
-                                icon = {
-                                    Icon(
-                                        imageVector = resolveInAppMessageIcon(message.targetUid),
-                                        contentDescription = categoryLabel,
-                                        tint = MaterialTheme.colorScheme.primary
-                                    )
-                                },
-                                title = {
-                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                        Text(
-                                            text = categoryLabel,
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.testTag("in_app_message_category_label")
-                                        )
-                                        Text(
-                                            text = message.title,
-                                            style = MaterialTheme.typography.titleLarge.copy(
-                                                fontWeight = FontWeight.Bold
-                                            ),
-                                            modifier = Modifier.testTag("in_app_message_title")
-                                        )
-                                    }
-                                },
-                                text = {
-                                    Text(
-                                        text = message.message,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .testTag("in_app_message_body")
-                                    )
-                                },
-                                confirmButton = {
-                                    Button(
-                                        onClick = {
-                                            InAppMessageManager.dismissMessage(message.id)
-                                        },
-                                        shape = RoundedCornerShape(12.dp),
-                                        colors = ButtonDefaults.buttonColors(
-                                            containerColor = MaterialTheme.colorScheme.primary
-                                        ),
-                                        modifier = Modifier.testTag("in_app_message_dismiss_btn")
-                                    ) {
-                                        Text("Got it / Dismiss", fontWeight = FontWeight.Bold)
-                                    }
-                                },
-                                shape = RoundedCornerShape(20.dp),
-                                modifier = Modifier.testTag("in_app_message_dialog")
-                            )
+                            // Rendered centrally by InAppMessageDialog() inside OrderMasterApp();
+                            // keeping this branch prevents UpdateDialog / Notification warning from stacking over it.
                         }
 
                         isUpdateDialogVisible && updateState is UpdateResult.UpdateAvailable -> {
