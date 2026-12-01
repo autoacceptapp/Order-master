@@ -46,6 +46,8 @@ class PlatformHardeningTest {
     fun tearDown() {
         LicenseManager.resetStateForTesting(context)
         AppSettings.resetBusinessStateForTest(context)
+        ApkDownloader.installedSignatureSha256ProviderForTesting = null
+        ApkDownloader.packageArchiveInfoProviderForTesting = null
         ApkDownloader.cancelDownload(context)
     }
 
@@ -903,5 +905,114 @@ class PlatformHardeningTest {
             fakeApk.delete()
             ApkDownloader.resetState()
         }
+    }
+
+    @Test
+    fun `apk downloader verifyDownloadedApkSignature fails closed on empty, missing, or mismatched signatures`() {
+        val apkFile = java.io.File(context.cacheDir, "sig_check_${System.nanoTime()}.apk")
+        apkFile.writeText("PLACEHOLDER_ARCHIVE_BYTES")
+        try {
+            val trustedCertBytes = "order-master-trusted-release-cert".toByteArray()
+            val untrustedCertBytes = "attacker-repackaged-cert".toByteArray()
+            val trustedSha256 = java.security.MessageDigest.getInstance("SHA-256")
+                .digest(trustedCertBytes)
+                .joinToString("") { "%02X".format(java.util.Locale.US, it) }
+
+            val trustedPkgInfo = android.content.pm.PackageInfo().apply {
+                packageName = context.packageName
+                signingInfo = android.content.pm.SigningInfo(
+                    3,
+                    listOf(android.content.pm.Signature(trustedCertBytes)),
+                    emptyList(),
+                    null
+                )
+            }
+            assertTrue(
+                "Test fixture SigningInfo must expose apkContentsSigners",
+                trustedPkgInfo.signingInfo?.apkContentsSigners?.isNotEmpty() == true
+            )
+
+            // 1. Fail-closed when installed app signature extraction returns empty string
+            ApkDownloader.packageArchiveInfoProviderForTesting = { _, _ -> trustedPkgInfo }
+            ApkDownloader.installedSignatureSha256ProviderForTesting = { "" }
+            assertFalse(
+                "Empty installed signature must fail closed (return false)",
+                ApkDownloader.verifyDownloadedApkSignature(context, apkFile)
+            )
+
+            // 2. Fail-closed when downloaded APK signature mismatches installed signature
+            val untrustedPkgInfo = android.content.pm.PackageInfo().apply {
+                packageName = context.packageName
+                signingInfo = android.content.pm.SigningInfo(
+                    3,
+                    listOf(android.content.pm.Signature(untrustedCertBytes)),
+                    emptyList(),
+                    null
+                )
+            }
+            ApkDownloader.packageArchiveInfoProviderForTesting = { _, _ -> untrustedPkgInfo }
+            ApkDownloader.installedSignatureSha256ProviderForTesting = { trustedSha256 }
+            assertFalse(
+                "Mismatched APK signature must be rejected",
+                ApkDownloader.verifyDownloadedApkSignature(context, apkFile)
+            )
+
+            // 3. Fail-closed when downloaded APK has no signing certificates
+            val unsignedPkgInfo = android.content.pm.PackageInfo().apply {
+                packageName = context.packageName
+                signingInfo = null
+            }
+            ApkDownloader.packageArchiveInfoProviderForTesting = { _, _ -> unsignedPkgInfo }
+            assertFalse(
+                "APK missing signing certificates must be rejected",
+                ApkDownloader.verifyDownloadedApkSignature(context, apkFile)
+            )
+
+            // 4. Fail-closed when downloaded APK packageName mismatches installed app
+            val wrongPackageInfo = android.content.pm.PackageInfo().apply {
+                packageName = "com.attacker.spoofed.app"
+                signingInfo = trustedPkgInfo.signingInfo
+            }
+            ApkDownloader.packageArchiveInfoProviderForTesting = { _, _ -> wrongPackageInfo }
+            assertFalse(
+                "APK with mismatched packageName must be rejected",
+                ApkDownloader.verifyDownloadedApkSignature(context, apkFile)
+            )
+
+            // 5. Fail-closed when archive cannot be parsed (null PackageInfo)
+            ApkDownloader.packageArchiveInfoProviderForTesting = { _, _ -> null }
+            assertFalse(
+                "Unreadable/null archive PackageInfo must be rejected",
+                ApkDownloader.verifyDownloadedApkSignature(context, apkFile)
+            )
+
+            // 6. Positive path: matching packageName and matching SHA-256 certificate succeeds
+            ApkDownloader.packageArchiveInfoProviderForTesting = { _, _ -> trustedPkgInfo }
+            assertTrue(
+                "Matching package name and SHA-256 certificate must pass verification",
+                ApkDownloader.verifyDownloadedApkSignature(context, apkFile)
+            )
+        } finally {
+            ApkDownloader.installedSignatureSha256ProviderForTesting = null
+            ApkDownloader.packageArchiveInfoProviderForTesting = null
+            apkFile.delete()
+            ApkDownloader.resetState()
+        }
+    }
+
+    @Test
+    fun `android manifest invite deep link blocks cleartext http scheme`() {
+        val manifestFile = listOf(
+            java.io.File("app/src/main/AndroidManifest.xml"),
+            java.io.File("src/main/AndroidManifest.xml")
+        ).firstOrNull { it.exists() } ?: error("AndroidManifest.xml not found")
+
+        val manifestText = manifestFile.readText()
+        assertFalse(
+            "Cleartext http:// invite deep link must be removed from AndroidManifest.xml",
+            manifestText.contains("android:scheme=\"http\"")
+        )
+        assertTrue(manifestText.contains("android:scheme=\"https\""))
+        assertTrue(manifestText.contains("android:scheme=\"ordermaster\""))
     }
 }

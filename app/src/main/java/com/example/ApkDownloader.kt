@@ -6,6 +6,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.content.pm.Signature
 import android.net.Uri
@@ -13,6 +14,7 @@ import android.os.Build
 import android.os.Environment
 import android.provider.Settings
 import android.util.Log
+import androidx.annotation.VisibleForTesting
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.CoroutineScope
@@ -111,30 +113,50 @@ object ApkDownloader {
         }
     }
 
+    @VisibleForTesting
+    internal var installedSignatureSha256ProviderForTesting: ((Context) -> String)? = null
+
+    @VisibleForTesting
+    internal var packageArchiveInfoProviderForTesting: ((Context, File) -> PackageInfo?)? = null
+
     /**
      * Verifies that the downloaded APK matches the installed app's package name and
      * SHA-256 signing certificate fingerprint before prompting installation.
+     * Strictly fail-closed: returns false if the installed APK signature cannot be extracted.
      */
     @Suppress("DEPRECATION")
     internal fun verifyDownloadedApkSignature(context: Context, apkFile: File): Boolean {
         if (!apkFile.exists() || apkFile.length() <= 0L) return false
         return try {
-            val pm = context.packageManager
-            val archiveInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                pm.getPackageArchiveInfo(
-                    apkFile.absolutePath,
-                    PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES.toLong())
-                )
-            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                pm.getPackageArchiveInfo(
-                    apkFile.absolutePath,
-                    PackageManager.GET_SIGNING_CERTIFICATES
-                )
+            val currentSignatureSha256 = DeviceUtils.normalizeSha256(
+                installedSignatureSha256ProviderForTesting?.invoke(context)
+                    ?: DeviceUtils.getApkSignatureSha256(context)
+            )
+            if (currentSignatureSha256.isEmpty()) {
+                Log.e(TAG, "Unable to read installed APK signing certificate; failing closed.")
+                return false
+            }
+
+            val archiveInfo = if (packageArchiveInfoProviderForTesting != null) {
+                packageArchiveInfoProviderForTesting?.invoke(context, apkFile)
             } else {
-                pm.getPackageArchiveInfo(
-                    apkFile.absolutePath,
-                    PackageManager.GET_SIGNATURES
-                )
+                val pm = context.packageManager
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    pm.getPackageArchiveInfo(
+                        apkFile.absolutePath,
+                        PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES.toLong())
+                    )
+                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    pm.getPackageArchiveInfo(
+                        apkFile.absolutePath,
+                        PackageManager.GET_SIGNING_CERTIFICATES
+                    )
+                } else {
+                    pm.getPackageArchiveInfo(
+                        apkFile.absolutePath,
+                        PackageManager.GET_SIGNATURES
+                    )
+                }
             }
             if (archiveInfo == null) {
                 Log.e(TAG, "Unable to parse downloaded APK archive info at ${apkFile.absolutePath}")
@@ -147,11 +169,6 @@ object ApkDownloader {
                     "APK package name mismatch: expected=${context.packageName}, actual=${archiveInfo.packageName}"
                 )
                 return false
-            }
-
-            val currentSignatureSha256 = DeviceUtils.getApkSignatureSha256(context)
-            if (currentSignatureSha256.isEmpty()) {
-                return true
             }
 
             val archiveSignatures: Array<Signature>? =

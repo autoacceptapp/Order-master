@@ -108,18 +108,24 @@ service cloud.firestore {
     }
 
     // Helper: Validates server-backed rate limiting for pending actions (12s cooldown per user)
+    // Permits missing user doc ONLY for initial profile bootstrap/migration actions.
     // Safely supports both Firestore timestamp and numeric epoch-millis lastActionTime values.
     function isWithinPendingActionRateLimit() {
       let userDoc = /databases/$(database)/documents/users/$(request.auth.uid);
-      return !exists(userDoc) ||
-             !('lastActionTime' in get(userDoc).data) ||
-             (get(userDoc).data.lastActionTime is timestamp &&
-               request.time >= get(userDoc).data.lastActionTime + duration.value(12, 's')) ||
-             ((get(userDoc).data.lastActionTime is int || get(userDoc).data.lastActionTime is float) &&
-               request.time.toMillis() >= get(userDoc).data.lastActionTime + 12000) ||
-             (!(get(userDoc).data.lastActionTime is timestamp) &&
-               !(get(userDoc).data.lastActionTime is int) &&
-               !(get(userDoc).data.lastActionTime is float));
+      let isInitialProfileAction = ('actionType' in request.resource.data) &&
+                                   request.resource.data.actionType in ['INIT_PROFILE', 'MIGRATE_PROFILE'];
+      return (!exists(userDoc) && isInitialProfileAction) || (
+        exists(userDoc) && (
+          !('lastActionTime' in get(userDoc).data) ||
+          (get(userDoc).data.lastActionTime is timestamp &&
+            request.time >= get(userDoc).data.lastActionTime + duration.value(12, 's')) ||
+          ((get(userDoc).data.lastActionTime is int || get(userDoc).data.lastActionTime is float) &&
+            request.time.toMillis() >= get(userDoc).data.lastActionTime + 12000) ||
+          (!(get(userDoc).data.lastActionTime is timestamp) &&
+            !(get(userDoc).data.lastActionTime is int) &&
+            !(get(userDoc).data.lastActionTime is float))
+        )
+      );
     }
 
     // Helper: Enforces flat canonical pending_actions key allowlist and blocks nested/privileged/legacy fields
@@ -198,7 +204,7 @@ service cloud.firestore {
              (!('featureId' in data) || data.featureId is string) &&
              (!('featureIds' in data) || data.featureIds is list) &&
              (!('hours' in data) || ((data.hours is int || data.hours is float) && data.hours >= 1 && data.hours <= 720)) &&
-             (!('pointsCost' in data) || ((data.pointsCost is int || data.pointsCost is float) && data.pointsCost >= 0 && data.pointsCost <= 1000000)) &&
+             (!('pointsCost' in data) || ((data.pointsCost is int || data.pointsCost is float) && data.pointsCost >= 0 && data.pointsCost <= 100000)) &&
              (!('durationDays' in data) || ((data.durationDays is int || data.durationDays is float) && data.durationDays >= 1 && data.durationDays <= 365)) &&
              (!('durationMs' in data) || ((data.durationMs is int || data.durationMs is float) && data.durationMs >= 1000 && data.durationMs <= 31536000000)) &&
              (!('condition' in data) || (data.condition is string && data.condition.size() <= 128)) &&
@@ -307,12 +313,15 @@ service cloud.firestore {
     function isValidSupportTicketCreate() {
       let data = request.resource.data;
       let hasAllowedKeys = data.keys().hasOnly([
-        'uid', 'userName', 'category', 'message', 'screenshotBase64',
-        'diagnostics', 'status', 'createdAt', 'updatedAt', 'replies'
+        'uid', 'userName', 'displayName', 'userEmail', 'category', 'message',
+        'lastUtr', 'utr', 'screenshotBase64', 'diagnostics', 'status',
+        'createdAt', 'updatedAt', 'replies'
       ]);
       let noAdminFields = !('adminReply' in data) &&
                           !('resolvedBy' in data) &&
                           !('resolvedAt' in data) &&
+                          !('autoSolved' in data) &&
+                          !('autoSolveReason' in data) &&
                           !('adminNotes' in data) &&
                           !('assignedAdmin' in data);
       let hasOwnerAndStatus = ('uid' in data) &&
@@ -328,11 +337,15 @@ service cloud.firestore {
                                        data.message is string &&
                                        data.message.size() >= 6 &&
                                        data.message.size() <= 2000;
-      let hasValidOptionalFields = (!('userName' in data) || (data.userName is string && data.userName.size() <= 120)) &&
+      let hasValidOptionalFields = (!('userName' in data) || data.userName == null || (data.userName is string && data.userName.size() <= 120)) &&
+                                   (!('displayName' in data) || data.displayName == null || (data.displayName is string && data.displayName.size() <= 120)) &&
+                                   (!('userEmail' in data) || data.userEmail == null || (data.userEmail is string && data.userEmail.size() <= 200)) &&
+                                   (!('lastUtr' in data) || data.lastUtr == null || (data.lastUtr is string && data.lastUtr.size() <= 32)) &&
+                                   (!('utr' in data) || data.utr == null || (data.utr is string && data.utr.size() <= 32)) &&
                                    (!('diagnostics' in data) || data.diagnostics is map) &&
                                    (!('replies' in data) || (data.replies is list && data.replies.size() == 0)) &&
-                                   (!('createdAt' in data) || data.createdAt is timestamp) &&
-                                   (!('updatedAt' in data) || data.updatedAt is timestamp) &&
+                                   (!('createdAt' in data) || (data.createdAt is timestamp && data.createdAt <= request.time)) &&
+                                   (!('updatedAt' in data) || (data.updatedAt is timestamp && data.updatedAt <= request.time)) &&
                                    (!('screenshotBase64' in data) ||
                                      data.screenshotBase64 == null ||
                                      (data.screenshotBase64 is string &&

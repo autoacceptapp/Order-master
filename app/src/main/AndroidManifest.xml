@@ -131,10 +131,6 @@
                     android:host="ordermaster.app"
                     android:pathPrefix="/invite" />
                 <data
-                    android:scheme="http"
-                    android:host="ordermaster.app"
-                    android:pathPrefix="/invite" />
-                <data
                     android:scheme="ordermaster"
                     android:host="invite" />
             </intent-filter>

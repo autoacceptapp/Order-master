@@ -187,6 +187,13 @@ class SupportSystemTest {
         assertTrue(rulesText.contains("resource.data.uid == request.auth.uid"))
         assertTrue(rulesText.contains("data.status == 'OPEN'"))
         assertTrue(rulesText.contains("data.screenshotBase64.size() <= 800000"))
+        assertTrue(rulesText.contains("!('autoSolved' in data)"))
+        assertTrue(rulesText.contains("!('autoSolveReason' in data)"))
+        assertTrue(rulesText.contains("data.createdAt <= request.time"))
+        assertTrue(rulesText.contains("data.updatedAt <= request.time"))
+        assertTrue(rulesText.contains("data.replies.size() == 0"))
+        assertTrue(rulesText.contains("request.resource.data.actionType in ['INIT_PROFILE', 'MIGRATE_PROFILE']"))
+        assertTrue(rulesText.contains("data.pointsCost <= 100000"))
         assertTrue(rulesText.contains("allow update, delete: if isAdmin();"))
     }
 
