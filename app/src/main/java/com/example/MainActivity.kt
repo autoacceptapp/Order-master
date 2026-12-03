@@ -10,6 +10,7 @@ import android.os.Bundle
 import android.util.Log
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
@@ -142,7 +143,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+        )
         AppSettings.init(this)
         LicenseManager.init(this)
         GlobalAdminManager.init(this)
@@ -242,12 +246,10 @@ class MainActivity : ComponentActivity() {
                         onLanguageSelected = {}
                     )
                 } else {
-                    val appConfig by AppConfigRepository.observeAppConfig().collectAsState(initial = AppConfig())
+                    val appConfig by AppConfigRepository.currentAppConfig.collectAsState()
                     val isInAppUpdateActive by GlobalAdminManager.isInAppUpdateActive.collectAsState()
                     @Suppress("UNUSED_VARIABLE")
-                    val paymentConfig by AppConfigRepository.observePaymentConfig().collectAsState(
-                        initial = com.example.data.repository.PaymentConfig()
-                    )
+                    val paymentConfig by AppConfigRepository.currentPaymentConfig.collectAsState()
                     val isForceUpdateRequired = shouldRequireForceUpdate(
                         isInAppUpdateActive = isInAppUpdateActive,
                         minSupportedVersionCode = appConfig.minSupportedVersionCode,

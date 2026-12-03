@@ -1789,7 +1789,286 @@ class AuditRegressionTest {
             service.onDestroy()
         }
     }
-}
 
+    @Test
+    fun `computeEffectiveAcceptDelayMs clamps Pro Mode and Flash Auto-Accept to 300-800ms and Free Mode to 1000-2000ms`() {
+        assertEquals(300L, RapidoAccessibilityService.PRO_MODE_MIN_ACCEPT_DELAY_MS)
+        assertEquals(800L, RapidoAccessibilityService.PRO_MODE_MAX_ACCEPT_DELAY_MS)
+        assertEquals(1000L, RapidoAccessibilityService.FREE_MODE_MIN_ACCEPT_DELAY_MS)
+        assertEquals(1200L, RapidoAccessibilityService.FREE_MODE_DEFAULT_ACCEPT_DELAY_MS)
+        assertEquals(2000L, RapidoAccessibilityService.FREE_MODE_MAX_ACCEPT_DELAY_MS)
+
+        // Pro Mode clamps strictly into 300L..800L
+        assertEquals(300L, RapidoAccessibilityService.computeEffectiveAcceptDelayMs(100L, isProMode = true, isAutoClickSpeedUnlocked = false))
+        assertEquals(300L, RapidoAccessibilityService.computeEffectiveAcceptDelayMs(300L, isProMode = true, isAutoClickSpeedUnlocked = false))
+        assertEquals(550L, RapidoAccessibilityService.computeEffectiveAcceptDelayMs(550L, isProMode = true, isAutoClickSpeedUnlocked = false))
+        assertEquals(800L, RapidoAccessibilityService.computeEffectiveAcceptDelayMs(800L, isProMode = true, isAutoClickSpeedUnlocked = false))
+        assertEquals(800L, RapidoAccessibilityService.computeEffectiveAcceptDelayMs(2500L, isProMode = true, isAutoClickSpeedUnlocked = false))
+
+        // Point-unlocked Flash Auto-Accept (isAutoClickSpeedUnlocked = true) clamps strictly into 300L..800L even without Pro Pass
+        assertEquals(300L, RapidoAccessibilityService.computeEffectiveAcceptDelayMs(50L, isProMode = false, isAutoClickSpeedUnlocked = true))
+        assertEquals(450L, RapidoAccessibilityService.computeEffectiveAcceptDelayMs(450L, isProMode = false, isAutoClickSpeedUnlocked = true))
+        assertEquals(800L, RapidoAccessibilityService.computeEffectiveAcceptDelayMs(1500L, isProMode = false, isAutoClickSpeedUnlocked = true))
+        assertEquals(800L, RapidoAccessibilityService.computeEffectiveAcceptDelayMs(5000L, isProMode = false, isAutoClickSpeedUnlocked = true))
+
+        // Free Mode without Flash Auto-Accept enforces 1000L..2000L (default 1200L when < 1000L, 2000L when > 2000L)
+        assertEquals(1200L, RapidoAccessibilityService.computeEffectiveAcceptDelayMs(300L, isProMode = false, isAutoClickSpeedUnlocked = false))
+        assertEquals(1200L, RapidoAccessibilityService.computeEffectiveAcceptDelayMs(999L, isProMode = false, isAutoClickSpeedUnlocked = false))
+        assertEquals(1000L, RapidoAccessibilityService.computeEffectiveAcceptDelayMs(1000L, isProMode = false, isAutoClickSpeedUnlocked = false))
+        assertEquals(1500L, RapidoAccessibilityService.computeEffectiveAcceptDelayMs(1500L, isProMode = false, isAutoClickSpeedUnlocked = false))
+        assertEquals(2000L, RapidoAccessibilityService.computeEffectiveAcceptDelayMs(2000L, isProMode = false, isAutoClickSpeedUnlocked = false))
+        assertEquals(2000L, RapidoAccessibilityService.computeEffectiveAcceptDelayMs(3500L, isProMode = false, isAutoClickSpeedUnlocked = false))
+    }
+
+    @Test
+    fun `Free Mode selects top-most visible offer on screen while Pro Mode and Flash Auto-Accept select highest-fare offer`() {
+        val topLowerFareOffer = ParsedRideOffer(
+            cardId = "offer_top_low_fare",
+            rawText = "₹65 Pickup 1.0 km Drop 3.0 km [Accept]",
+            totalFare = 65.0,
+            pickupDistanceKm = 1.0,
+            dropDistanceKm = 3.0,
+            hasAcceptButton = true,
+            bounds = Rect(40, 180, 1040, 520)
+        )
+        val bottomHigherFareOffer = ParsedRideOffer(
+            cardId = "offer_bottom_high_fare",
+            rawText = "₹240 Pickup 1.2 km Drop 8.5 km [Accept]",
+            totalFare = 240.0,
+            pickupDistanceKm = 1.2,
+            dropDistanceKm = 8.5,
+            hasAcceptButton = true,
+            bounds = Rect(40, 620, 1040, 980)
+        )
+        val emptyBoundsOffer = ParsedRideOffer(
+            cardId = "offer_empty_bounds",
+            rawText = "₹180 Pickup 0.8 km Drop 5.0 km [Accept]",
+            totalFare = 180.0,
+            pickupDistanceKm = 0.8,
+            dropDistanceKm = 5.0,
+            hasAcceptButton = true,
+            bounds = Rect()
+        )
+
+        fun evalFor(offer: ParsedRideOffer) = RideEvaluation(
+            offer = offer,
+            isAutoAcceptEnabled = true,
+            passesFare = true,
+            passesPickupDistance = true,
+            isAccepted = true,
+            decisionReason = "VALID"
+        )
+
+        // Intentionally put bottomHigherFareOffer and emptyBoundsOffer first in list order
+        val matchingOffers = listOf(
+            bottomHigherFareOffer to evalFor(bottomHigherFareOffer),
+            emptyBoundsOffer to evalFor(emptyBoundsOffer),
+            topLowerFareOffer to evalFor(topLowerFareOffer)
+        )
+
+        // Free Mode (neither Pro Mode nor Flash Auto-Accept): selects top-most visible offer (smallest non-empty bounds.top)
+        val freeChoice = RapidoAccessibilityService.selectCandidateOfferForMode(
+            matchingOffers = matchingOffers,
+            isProMode = false,
+            isAutoClickSpeedUnlocked = false
+        )
+        assertEquals(
+            "Free Mode must select the top-most visible offer on screen (smallest bounds.top)",
+            topLowerFareOffer.cardId,
+            freeChoice.first.cardId
+        )
+
+        // Pro Mode: selects highest-fare offer
+        val proChoice = RapidoAccessibilityService.selectCandidateOfferForMode(
+            matchingOffers = matchingOffers,
+            isProMode = true,
+            isAutoClickSpeedUnlocked = false
+        )
+        assertEquals(
+            "Pro Mode must select the highest-fare matching offer",
+            bottomHigherFareOffer.cardId,
+            proChoice.first.cardId
+        )
+
+        // Flash Auto-Accept unlocked in Free Mode: selects highest-fare offer
+        val flashChoice = RapidoAccessibilityService.selectCandidateOfferForMode(
+            matchingOffers = matchingOffers,
+            isProMode = false,
+            isAutoClickSpeedUnlocked = true
+        )
+        assertEquals(
+            "Flash Auto-Accept unlocked must select the highest-fare matching offer",
+            bottomHigherFareOffer.cardId,
+            flashChoice.first.cardId
+        )
+    }
+
+    @Test
+    fun `tryAcceptUsingTargetNode skips 450ms wait on Compose blank viewId buttons and preserves 450ms check on authoritative viewId`() = runBlocking {
+        var gestureCalls = 0
+        val service = object : RapidoAccessibilityService() {
+            override fun getAllRootWindows(): List<AccessibilityNodeInfo> = emptyList()
+
+            override suspend fun executeAutoAcceptGesture(node: AccessibilityNodeInfo, strokeDurationMs: Long?): Boolean {
+                gestureCalls++
+                return true
+            }
+        }
+
+        val cardBounds = Rect(40, 200, 1040, 900)
+
+        // 1. Jetpack Compose / anonymous button (blank viewIdResourceName): immediate gesture without 450ms wait
+        @Suppress("DEPRECATION")
+        val composeButton = AccessibilityNodeInfo.obtain().apply {
+            text = "Accept"
+            viewIdResourceName = null
+            isClickable = true
+            isEnabled = true
+            setBoundsInScreen(Rect(520, 740, 980, 860))
+        }
+        val composeStartMs = System.nanoTime() / 1_000_000L
+        val composeClicked = service.tryAcceptUsingTargetNode(
+            targetNode = composeButton,
+            liveCardBounds = cardBounds,
+            candidateWindows = emptyList(),
+            targetPkg = RapidoAccessibilityService.TARGET_PACKAGE,
+            screenWidthPx = 1080,
+            screenHeightPx = 2400,
+            isOverlayTarget = false,
+            allowForegroundBring = false
+        )
+        val composeElapsedMs = (System.nanoTime() / 1_000_000L) - composeStartMs
+        assertTrue("Compose button accept must return true", composeClicked)
+        assertEquals("Compose button must immediately dispatch gesture once", 1, gestureCalls)
+        assertTrue("Compose path must skip the 450ms wait (elapsed=${composeElapsedMs}ms)", composeElapsedMs < 400L)
+        assertFalse("FloatingOverlayService must not remain untouchable", FloatingOverlayService.isTemporarilyUntouchable())
+
+        // 2. Authoritative non-blank viewIdResourceName where ACTION_CLICK returns true:
+        // performs 450ms verification and skips duplicate gesture when card/offer disappeared
+        @Suppress("DEPRECATION")
+        val xmlAcceptButton = AccessibilityNodeInfo.obtain().apply {
+            text = "Accept"
+            viewIdResourceName = "com.rapido.rider:id/btn_accept"
+            isClickable = true
+            isEnabled = true
+            setBoundsInScreen(Rect(520, 740, 980, 860))
+        }
+        val shadowXmlButton = org.robolectric.Shadows.shadowOf(xmlAcceptButton)
+        shadowXmlButton.setOnPerformActionListener { action, _ ->
+            action == AccessibilityNodeInfo.ACTION_CLICK
+        }
+
+        val xmlStartMs = System.nanoTime() / 1_000_000L
+        val xmlClicked = service.tryAcceptUsingTargetNode(
+            targetNode = xmlAcceptButton,
+            liveCardBounds = cardBounds,
+            candidateWindows = emptyList(),
+            targetPkg = RapidoAccessibilityService.TARGET_PACKAGE,
+            screenWidthPx = 1080,
+            screenHeightPx = 2400,
+            isOverlayTarget = false,
+            allowForegroundBring = false
+        )
+        val xmlElapsedMs = (System.nanoTime() / 1_000_000L) - xmlStartMs
+        assertTrue("Authoritative viewId ACTION_CLICK=true must succeed", xmlClicked)
+        assertEquals("Authoritative viewId path with empty postClickWindows should not dispatch fallback gesture", 1, gestureCalls)
+        assertTrue("Authoritative viewId path must preserve 450ms verification wait (elapsed=${xmlElapsedMs}ms)", xmlElapsedMs >= 400L)
+    }
+
+    @Test
+    fun `TYPE_WINDOWS_CHANGED with empty windows does not advance lastProcessTime`() {
+        val service = org.robolectric.Robolectric.buildService(RapidoAccessibilityService::class.java)
+            .create()
+            .get()
+
+        try {
+            GlobalAdminManager.setBanStateForTesting(UserBanState.NotBanned)
+            AppSettings.setAutoAcceptEnabled(service, true)
+
+            // Explicitly set an initial lastProcessTime
+            val initialProcessTime = 500L
+            service.setLastProcessTimeForTesting(initialProcessTime)
+
+            // Ensure no root windows exist
+            org.robolectric.Shadows.shadowOf(service).setWindows(emptyList())
+
+            @Suppress("DEPRECATION")
+            val emptyWindowsChangedEvent = AccessibilityEvent.obtain(AccessibilityEvent.TYPE_WINDOWS_CHANGED).apply {
+                packageName = "com.android.systemui"
+            }
+
+            service.onAccessibilityEvent(emptyWindowsChangedEvent)
+
+            assertEquals(
+                "TYPE_WINDOWS_CHANGED with empty windows must return immediately without advancing lastProcessTime",
+                initialProcessTime,
+                service.getLastProcessTimeForTesting()
+            )
+        } finally {
+            service.onDestroy()
+        }
+    }
+
+    @Test
+    fun `isPotentialOfferEvent detects Accept at depth 7 or higher and triggers on maxNodes for targetPkg content change`() {
+        val service = org.robolectric.Robolectric.buildService(RapidoAccessibilityService::class.java)
+            .create()
+            .get()
+        val targetPkg = RapidoAccessibilityService.TARGET_PACKAGE
+
+        try {
+            // 1. Deep tree with "Accept" placed at depth = 8 (depth 7+)
+            @Suppress("DEPRECATION")
+            val root = AccessibilityNodeInfo.obtain()
+            var current = root
+            for (d in 1..7) {
+                @Suppress("DEPRECATION")
+                val child = AccessibilityNodeInfo.obtain()
+                org.robolectric.Shadows.shadowOf(current).addChild(child)
+                current = child
+            }
+            @Suppress("DEPRECATION")
+            val deepAcceptNode = AccessibilityNodeInfo.obtain().apply {
+                text = "Accept"
+                isClickable = true
+                isEnabled = true
+            }
+            org.robolectric.Shadows.shadowOf(current).addChild(deepAcceptNode)
+
+            @Suppress("DEPRECATION")
+            val deepEvent = AccessibilityEvent.obtain(AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED).apply {
+                packageName = targetPkg
+            }
+            val deepService = object : RapidoAccessibilityService() {
+                override fun getEventSourceNode(event: AccessibilityEvent): AccessibilityNodeInfo? = root
+            }
+
+            assertTrue(
+                "isPotentialOfferEvent must find 'Accept' at depth 7+ with maxDepth=10 and maxNodes=120",
+                deepService.isPotentialOfferEvent(deepEvent)
+            )
+
+            // 2. Deep tree exceeding maxNodes=120 on targetPkg TYPE_WINDOW_CONTENT_CHANGED returns true
+            @Suppress("DEPRECATION")
+            val largeRoot = AccessibilityNodeInfo.obtain()
+            for (i in 0 until 125) {
+                @Suppress("DEPRECATION")
+                val itemNode = AccessibilityNodeInfo.obtain().apply {
+                    text = "Non-matching item #$i"
+                }
+                org.robolectric.Shadows.shadowOf(largeRoot).addChild(itemNode)
+            }
+            val largeService = object : RapidoAccessibilityService() {
+                override fun getEventSourceNode(event: AccessibilityEvent): AccessibilityNodeInfo? = largeRoot
+            }
+            assertTrue(
+                "isPotentialOfferEvent must return true when hitting maxNodes on targetPkg TYPE_WINDOW_CONTENT_CHANGED",
+                largeService.isPotentialOfferEvent(deepEvent)
+            )
+        } finally {
+            service.onDestroy()
+        }
+    }
+}
 
 

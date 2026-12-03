@@ -573,7 +573,7 @@ object AppSettings {
             }
 
             if (changed) {
-                editor.commit()
+                editor.apply()
             }
         }
     }
@@ -613,7 +613,7 @@ object AppSettings {
         if (customizedKeys.isNotEmpty()) {
             val editor = fPrefs.edit()
             customizedKeys.forEach { editor.remove(it) }
-            editor.commit()
+            editor.apply()
         }
     }
 
@@ -1270,7 +1270,7 @@ object AppSettings {
      */
     private fun resetBusinessStateToRestrictedDefaults(context: Context?, clearUserFilterPrefs: Boolean = false) {
         if (clearUserFilterPrefs && context != null) {
-            getUserFilterPrefs(context).edit().clear().commit()
+            getUserFilterPrefs(context).edit().clear().apply()
         }
         synchronized(settingsLock) {
             autoAcceptEnabled = RESTRICTED_AUTO_ACCEPT_ENABLED

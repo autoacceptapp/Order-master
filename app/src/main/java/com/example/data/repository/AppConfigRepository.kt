@@ -186,15 +186,66 @@ object AppConfigRepository {
     @Volatile
     private var cachedDistanceRegex: Regex? = null
 
+    private val listenerLock = Any()
+    private var appConfigListener: ListenerRegistration? = null
+    private var paymentConfigListener: ListenerRegistration? = null
+
     /**
-     * Initializes the repository with the application context and immediately hydrates
-     * `currentAppConfig` from persistent `SharedPreferences` (`app_config_cache`) so
-     * offline/cold-boot sessions use the latest remote rules without network dependency.
+     * Initializes the repository with the application context, immediately hydrates
+     * `currentAppConfig` from persistent `SharedPreferences` (`app_config_cache`),
+     * and attaches single shared Firestore snapshot listeners for `app_config` and `payment_config`.
      */
     fun init(context: Context) {
         val appCtx = context.applicationContext
         appContext = appCtx
         hydrateFromCache(appCtx)
+        startSharedConfigListenersIfNeeded()
+    }
+
+    private fun startSharedConfigListenersIfNeeded() {
+        if (!isFirebaseReady()) return
+        val firestore = try {
+            FirebaseFirestore.getInstance()
+        } catch (t: Throwable) {
+            Log.w(TAG, "FirebaseFirestore instance not available for shared config listeners: ${t.message}")
+            return
+        }
+
+        synchronized(listenerLock) {
+            if (appConfigListener == null) {
+                appConfigListener = try {
+                    firestore.collection(COLL_ADMIN_SETTINGS)
+                        .document(DOC_APP_CONFIG)
+                        .addSnapshotListener { snapshot, error ->
+                            if (error != null) {
+                                Log.w(TAG, "Shared app_config snapshot listener error: ${error.message}")
+                                return@addSnapshotListener
+                            }
+                            applyAppConfigFromSnapshot(snapshot)
+                        }
+                } catch (t: Throwable) {
+                    Log.w(TAG, "Failed adding shared app_config listener: ${t.message}")
+                    null
+                }
+            }
+
+            if (paymentConfigListener == null && canReadAdminSetting(DOC_PAYMENT_CONFIG, currentAuthUid = null)) {
+                paymentConfigListener = try {
+                    firestore.collection(COLL_ADMIN_SETTINGS)
+                        .document(DOC_PAYMENT_CONFIG)
+                        .addSnapshotListener { snapshot, error ->
+                            if (error != null) {
+                                Log.w(TAG, "Shared payment_config snapshot listener error: ${error.message}")
+                                return@addSnapshotListener
+                            }
+                            applyPaymentConfigFromSnapshot(snapshot)
+                        }
+                } catch (t: Throwable) {
+                    Log.w(TAG, "Failed adding shared payment_config listener: ${t.message}")
+                    null
+                }
+            }
+        }
     }
 
     fun effectivePaidPassOfflineGraceHours(): Int {
@@ -503,7 +554,7 @@ object AppConfigRepository {
             context.getSharedPreferences(PREFS_APP_CONFIG_CACHE, Context.MODE_PRIVATE)
                 .edit()
                 .clear()
-                .commit()
+                .apply()
         }
     }
 

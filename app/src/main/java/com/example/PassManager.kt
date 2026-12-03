@@ -80,7 +80,7 @@ object PassManager {
                 false
             } else {
                 val updated = recentAttempts + now
-                prefs.edit().putString(KEY_UTR_ATTEMPT_TIMESTAMPS, updated.joinToString(",")).commit()
+                prefs.edit().putString(KEY_UTR_ATTEMPT_TIMESTAMPS, updated.joinToString(",")).apply()
                 true
             }
         } catch (e: Exception) {

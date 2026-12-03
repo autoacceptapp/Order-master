@@ -12,7 +12,6 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -67,6 +66,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -80,9 +80,9 @@ import com.example.PassManager
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -230,17 +230,22 @@ fun HomeScreen(
         }
     }
 
-    // Pulse animation for active radar scanning
-    val infiniteTransition = rememberInfiniteTransition(label = "pulse")
-    val pulseScale by infiniteTransition.animateFloat(
-        initialValue = 0.95f,
-        targetValue = 1.05f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(1200, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "pulse_scale"
-    )
+    // Pulse animation only runs while automation is active; read in graphicsLayer to avoid recomposition
+    val pulseScaleState = if (isAutomationActive) {
+        val infiniteTransition = rememberInfiniteTransition(label = "pulse")
+        infiniteTransition.animateFloat(
+            initialValue = 0.95f,
+            targetValue = 1.05f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(1200, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "pulse_scale"
+        )
+    } else {
+        remember { mutableFloatStateOf(1f) }
+    }
+    val pulseScaleProvider = remember(pulseScaleState) { { pulseScaleState.value } }
 
     val guidedSetupState = remember(isServiceRunningInSystem, settingsState, isAutomationActive) {
         computeGuidedSetupState(
@@ -309,7 +314,7 @@ fun HomeScreen(
             isAutomationActive = isAutomationActive,
             isServiceRunningInSystem = isServiceRunningInSystem,
             isAutoAcceptEnabled = settingsState.isAutoAcceptEnabled,
-            pulseScale = pulseScale,
+            pulseScaleProvider = pulseScaleProvider,
             onToggle = handleOpenAccessibilityService,
             onFixService = launchAccessibilitySettingsWithGuideFallback
         )
@@ -455,7 +460,7 @@ fun HomeScreen(
             logs = logs,
             ttsStatus = ttsStatus,
             isAutomationActive = isAutomationActive,
-            pulseScale = pulseScale,
+            pulseScaleProvider = pulseScaleProvider,
             onClearLogs = { viewModel.clearLiveFeed() },
             onSimulateOffer = { viewModel.simulateRideOffer() },
             modifier = Modifier
@@ -538,21 +543,20 @@ private fun MasterToggleCard(
     isAutomationActive: Boolean,
     isServiceRunningInSystem: Boolean,
     isAutoAcceptEnabled: Boolean,
-    pulseScale: Float,
+    pulseScaleProvider: () -> Float,
     onToggle: () -> Unit,
     onFixService: () -> Unit
 ) {
     val context = LocalContext.current
-    val isDark = isSystemInDarkTheme()
     val activeColor = Color(0xFF10B981) // Emerald Green
     val pausedColor = Color(0xFFF59E0B) // Amber
     val disabledColor = Color(0xFFEF4444) // Coral Red
 
     val cardBgColor by animateColorAsState(
         targetValue = when {
-            !isServiceRunningInSystem -> if (isDark) Color(0xFF2B181A) else Color(0xFFFEF2F2)
-            isAutoAcceptEnabled -> if (isDark) Color(0xFF102A22) else Color(0xFFECFDF5)
-            else -> if (isDark) Color(0xFF2B2212) else Color(0xFFFFFBEB)
+            !isServiceRunningInSystem -> Color(0xFF2B181A)
+            isAutoAcceptEnabled -> Color(0xFF102A22)
+            else -> Color(0xFF2B2212)
         },
         label = "cardBgColor"
     )
@@ -605,7 +609,11 @@ private fun MasterToggleCard(
                     Box(
                         modifier = Modifier
                             .size(16.dp)
-                            .then(if (isAutomationActive) Modifier.scale(pulseScale) else Modifier)
+                            .graphicsLayer {
+                                val s = if (isAutomationActive) pulseScaleProvider() else 1f
+                                scaleX = s
+                                scaleY = s
+                            }
                             .clip(CircleShape)
                             .background(
                                 when {
@@ -995,7 +1003,7 @@ private fun LiveFeedSection(
     logs: List<ActivityLogEntry>,
     ttsStatus: String,
     isAutomationActive: Boolean,
-    pulseScale: Float,
+    pulseScaleProvider: () -> Float,
     onClearLogs: () -> Unit,
     onSimulateOffer: () -> Unit,
     modifier: Modifier = Modifier
@@ -1099,7 +1107,7 @@ private fun LiveFeedSection(
             if (logs.isEmpty()) {
                 EmptyMonitorDisplay(
                     isAutomationActive = isAutomationActive,
-                    pulseScale = pulseScale,
+                    pulseScaleProvider = pulseScaleProvider,
                     onSimulateOffer = onSimulateOffer,
                     modifier = Modifier.weight(1f)
                 )
@@ -1153,7 +1161,7 @@ private fun LiveFeedSection(
 @Composable
 private fun EmptyMonitorDisplay(
     isAutomationActive: Boolean,
-    pulseScale: Float,
+    pulseScaleProvider: () -> Float,
     onSimulateOffer: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -1170,7 +1178,11 @@ private fun EmptyMonitorDisplay(
             Box(
                 modifier = Modifier
                     .size(64.dp)
-                    .scale(if (isAutomationActive) pulseScale else 1f)
+                    .graphicsLayer {
+                        val s = if (isAutomationActive) pulseScaleProvider() else 1f
+                        scaleX = s
+                        scaleY = s
+                    }
                     .clip(CircleShape)
                     .background(
                         if (isAutomationActive)

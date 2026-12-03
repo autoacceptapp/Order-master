@@ -674,7 +674,7 @@ object InAppMessageManager {
                 .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 .edit()
                 .clear()
-                .commit()
+                .apply()
         } else {
             appContext = null
         }

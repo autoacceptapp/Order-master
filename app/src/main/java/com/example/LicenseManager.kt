@@ -1620,7 +1620,7 @@ object LicenseManager {
                 .putLong(KEY_LAST_SERVER_SYNC_ELAPSED, nowElapsed)
                 .putLong(KEY_LAST_SERVER_TIMESTAMP, serverTs)
                 .putString(KEY_CACHE_HMAC, hmac)
-                .commit()
+                .apply()
             Log.d(TAG, "Saved HMAC-signed authoritative licensing cache: passTier=${effectivePassTier?.id}, passExpiry=$effectivePassExpiry, removeAdsExpiry=$finalRemoveAdsExpiry, trialClaimed=$trialClaimed, trialExpiry=$trialExpiry, trialUsed=$trialUsed")
         } catch (e: Exception) {
             Log.w(TAG, "Failed saving licensing cache: ${e.message}")
@@ -1676,7 +1676,7 @@ object LicenseManager {
     fun clearLicensingCache(context: Context) {
         try {
             val prefs = context.getSharedPreferences(LICENSE_CACHE_PREFS, Context.MODE_PRIVATE)
-            prefs.edit().clear().commit()
+            prefs.edit().clear().apply()
         } catch (e: Exception) {
             Log.w(TAG, "Failed clearing licensing cache: ${e.message}")
         }
@@ -1737,7 +1737,7 @@ object LicenseManager {
                 .putLong(KEY_LAST_SERVER_SYNC_ELAPSED, elapsedMs)
                 .putLong(KEY_LAST_SERVER_TIMESTAMP, wallMs)
                 .putString(KEY_CACHE_HMAC, hmac)
-                .commit()
+                .apply()
         }
     }
 
@@ -3494,18 +3494,32 @@ object LicenseManager {
         if (tier != null && passExpiry > now) {
             val timeLeft = passExpiry - now
             val formatted = formatRemainingTime(timeLeft)
-            _activePassInfo.value = ActivePassInfo(
-                passTier = tier,
-                expiryTimestamp = passExpiry,
-                remainingTimeMs = timeLeft,
-                isExpired = false
-            )
-            _accessStatus.value = AccessStatus.PassActive(
-                passTier = tier,
-                remainingTimeMs = timeLeft,
-                expiryTimestamp = passExpiry,
-                formattedRemaining = formatted
-            )
+            val prevActive = _activePassInfo.value
+            if (prevActive == null ||
+                prevActive.passTier != tier ||
+                prevActive.expiryTimestamp != passExpiry ||
+                prevActive.isExpired
+            ) {
+                _activePassInfo.value = ActivePassInfo(
+                    passTier = tier,
+                    expiryTimestamp = passExpiry,
+                    remainingTimeMs = timeLeft,
+                    isExpired = false
+                )
+            }
+            val currentStatus = _accessStatus.value
+            val isSameDisplay = currentStatus is AccessStatus.PassActive &&
+                currentStatus.passTier == tier &&
+                currentStatus.expiryTimestamp == passExpiry &&
+                currentStatus.formattedRemaining == formatted
+            if (!isSameDisplay) {
+                _accessStatus.value = AccessStatus.PassActive(
+                    passTier = tier,
+                    remainingTimeMs = timeLeft,
+                    expiryTimestamp = passExpiry,
+                    formattedRemaining = formatted
+                )
+            }
             return
         }
 
@@ -3518,11 +3532,17 @@ object LicenseManager {
             if (!blockedByCloner && (ctx == null || DeviceUtils.isFreeTrialAllowed(ctx))) {
                 val timeLeft = trialExpiry - now
                 val formatted = formatRemainingTime(timeLeft)
-                _accessStatus.value = AccessStatus.TrialActive(
-                    remainingTimeMs = timeLeft,
-                    expiryTimestamp = trialExpiry,
-                    formattedRemaining = formatted
-                )
+                val currentStatus = _accessStatus.value
+                val isSameDisplay = currentStatus is AccessStatus.TrialActive &&
+                    currentStatus.expiryTimestamp == trialExpiry &&
+                    currentStatus.formattedRemaining == formatted
+                if (!isSameDisplay) {
+                    _accessStatus.value = AccessStatus.TrialActive(
+                        remainingTimeMs = timeLeft,
+                        expiryTimestamp = trialExpiry,
+                        formattedRemaining = formatted
+                    )
+                }
                 return
             } else {
                 Log.w(
@@ -3590,9 +3610,9 @@ object LicenseManager {
                     GlobalAdminManager.syncBanStateFromLicenseManager(null, null)
                 }
                 refreshAccessStatus()
-                mainHandler.postDelayed(this, 10000L) // updates every 10 seconds
+                mainHandler.postDelayed(this, 60_000L) // updates every 60 seconds
             }
-        }, 10000L)
+        }, 60_000L)
     }
 
     /**

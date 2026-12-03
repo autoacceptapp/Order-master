@@ -8,7 +8,6 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -850,9 +849,8 @@ private fun DiagnosticStatusRow(
     item: DiagnosticCheckItem,
     onFixClick: () -> Unit
 ) {
-    val isDark = isSystemInDarkTheme()
-    val okBg = if (isDark) Color(0xFF102A22) else Color(0xFFECFDF5)
-    val badBg = if (isDark) Color(0xFF2B181A) else Color(0xFFFEF2F2)
+    val okBg = Color(0xFF102A22)
+    val badBg = Color(0xFF2B181A)
     val okColor = PrimaryEmerald
     val badColor = MaterialTheme.colorScheme.error
 

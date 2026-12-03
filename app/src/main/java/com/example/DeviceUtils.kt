@@ -5,6 +5,7 @@ import android.media.MediaDrm
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.Build
+import android.os.Looper
 import android.provider.Settings
 import android.util.Log
 import com.google.firebase.FirebaseApp
@@ -12,6 +13,11 @@ import com.google.firebase.FirebaseOptions
 import java.security.MessageDigest
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 
 /**
  * DeviceUtils
@@ -48,6 +54,9 @@ object DeviceUtils {
 
     @Volatile
     private var cachedHookResult: Boolean = false
+
+    private val hookScanInFlight = AtomicBoolean(false)
+    private val securityIoScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     internal data class HardwareFingerprint(
         val sha256Hex: String,
@@ -272,7 +281,8 @@ object DeviceUtils {
 
     /**
      * Scans /proc/self/maps for injected instrumentation/hooking libraries (Frida, Xposed, LSPosed, Substrate).
-     * Caches result in memory with a 30-second TTL to avoid synchronous disk I/O in hot ride evaluation paths.
+     * Never blocks the Main thread: returns the @Volatile cached result immediately and refreshes
+     * asynchronously on Dispatchers.IO when the 30-second TTL expires.
      */
     fun isHookingFrameworkDetected(): Boolean {
         if (isUnitTestEnvironment()) return false
@@ -286,7 +296,34 @@ object DeviceUtils {
             return cachedHookResult
         }
 
-        val detected = try {
+        val isMainThread = runCatching { Looper.myLooper() == Looper.getMainLooper() }.getOrDefault(false)
+        if (isMainThread) {
+            if (hookScanInFlight.compareAndSet(false, true)) {
+                securityIoScope.launch {
+                    try {
+                        val scanTime = try {
+                            android.os.SystemClock.elapsedRealtime()
+                        } catch (_: Throwable) {
+                            System.currentTimeMillis()
+                        }
+                        cachedHookResult = scanProcSelfMaps()
+                        lastMapsCheckMs = scanTime
+                    } finally {
+                        hookScanInFlight.set(false)
+                    }
+                }
+            }
+            return cachedHookResult
+        }
+
+        val detected = scanProcSelfMaps()
+        cachedHookResult = detected
+        lastMapsCheckMs = now
+        return detected
+    }
+
+    private fun scanProcSelfMaps(): Boolean {
+        return try {
             val mapsFile = java.io.File("/proc/self/maps")
             if (!mapsFile.exists() || !mapsFile.canRead()) {
                 false
@@ -302,9 +339,6 @@ object DeviceUtils {
         } catch (_: Throwable) {
             false
         }
-        cachedHookResult = detected
-        lastMapsCheckMs = now
-        return detected
     }
 
     /**

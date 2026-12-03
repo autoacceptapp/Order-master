@@ -23,8 +23,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import kotlinx.coroutines.delay
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -80,9 +82,15 @@ fun BannerAdView(
     }
 
     var isAdHidden by remember { mutableStateOf(false) }
+    var isReadyToMount by remember { mutableStateOf(false) }
     var bannerRef by remember { mutableStateOf<Banner?>(null) }
     val retryRunnableRef = remember { AtomicReference<Runnable?>(null) }
     val isDisposedRef = remember { AtomicBoolean(false) }
+
+    LaunchedEffect(Unit) {
+        delay(450L)
+        isReadyToMount = true
+    }
 
     DisposableEffect(Unit) {
         isDisposedRef.set(false)
@@ -106,6 +114,16 @@ fun BannerAdView(
     }
 
     if (isAdHidden) {
+        return
+    }
+
+    if (!isReadyToMount) {
+        Box(
+            modifier = modifier
+                .fillMaxWidth()
+                .height(50.dp)
+                .testTag("banner_ad_container")
+        )
         return
     }
 
