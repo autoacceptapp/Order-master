@@ -62,7 +62,7 @@ open class RapidoAccessibilityService : AccessibilityService() {
         const val REJECT_DEBOUNCE_MS = 400L // 400ms debounce after rejecting an invalid card
         const val MAX_TRAVERSAL_TIMEOUT_MS = 120L // Increased from 45L to 120L to prevent early aborts on deeply nested Compose layouts
         const val MAX_TRAVERSAL_DEPTH = 25       // Increased from 12 to 25 to fully traverse deeply nested Rapido hierarchies
-        const val MIN_COORDINATE_TAP_INTERVAL_MS = 2000L // Strict rate-limiter: min 2000ms delay between coordinate taps
+        const val MIN_COORDINATE_TAP_INTERVAL_MS = 450L // Guard against runaway loops without blocking reject->accept or fallback retries
         const val MORE_ORDERS_EXPAND_COOLDOWN_MS = 1500L // Prevent rapid re-tapping of "See N more orders"
         const val UI_SNAPSHOT_CAPTURE_INTERVAL_MS = 2000L
         const val MAX_DIAGNOSTIC_NODES = 120
@@ -147,6 +147,67 @@ open class RapidoAccessibilityService : AccessibilityService() {
             val finalY = (y + jitterY).coerceIn(minY, maxY)
             return finalX to finalY
         }
+
+        /**
+         * Avoids tapping directly on top of the floating overlay HUD bubble when [overlayBounds]
+         * covers the center of a wide Accept button, selecting an uncovered point strictly within [bounds].
+         */
+        @androidx.annotation.VisibleForTesting
+        internal fun computeOverlaySafeTapCoordinates(
+            x: Float,
+            y: Float,
+            bounds: Rect?,
+            overlayBounds: Rect?,
+            screenWidth: Float,
+            screenHeight: Float,
+            safetyMarginPx: Int = 14
+        ): Pair<Float, Float> {
+            val maxScreenX = (screenWidth - 1f).coerceAtLeast(0f)
+            val maxScreenY = (screenHeight - 1f).coerceAtLeast(0f)
+            val clampedX = x.coerceIn(0f, maxScreenX)
+            val clampedY = y.coerceIn(0f, maxScreenY)
+
+            if (overlayBounds == null || overlayBounds.isEmpty || bounds == null || bounds.isEmpty) {
+                return clampedX to clampedY
+            }
+
+            val dangerRect = Rect(
+                overlayBounds.left - safetyMarginPx,
+                overlayBounds.top - safetyMarginPx,
+                overlayBounds.right + safetyMarginPx,
+                overlayBounds.bottom + safetyMarginPx
+            )
+            if (!dangerRect.contains(clampedX.roundToIntCompat(), clampedY.roundToIntCompat())) {
+                return clampedX to clampedY
+            }
+
+            val edgePadX = minOf(24, (bounds.width() / 6).coerceAtLeast(1))
+            val edgePadY = minOf(12, (bounds.height() / 5).coerceAtLeast(1))
+            val innerLeft = (bounds.left + edgePadX).coerceAtMost(bounds.centerX()).toFloat().coerceIn(0f, maxScreenX)
+            val innerRight = (bounds.right - 1 - edgePadX).coerceAtLeast(bounds.centerX()).toFloat().coerceIn(innerLeft, maxScreenX)
+            val innerTop = (bounds.top + edgePadY).coerceAtMost(bounds.centerY()).toFloat().coerceIn(0f, maxScreenY)
+            val innerBottom = (bounds.bottom - 1 - edgePadY).coerceAtLeast(bounds.centerY()).toFloat().coerceIn(innerTop, maxScreenY)
+
+            val candidates = listOf(
+                ((dangerRect.right + 12).toFloat().coerceIn(innerLeft, innerRight)) to clampedY.coerceIn(innerTop, innerBottom),
+                ((dangerRect.left - 12).toFloat().coerceIn(innerLeft, innerRight)) to clampedY.coerceIn(innerTop, innerBottom),
+                innerRight to clampedY.coerceIn(innerTop, innerBottom),
+                innerLeft to clampedY.coerceIn(innerTop, innerBottom),
+                clampedX.coerceIn(innerLeft, innerRight) to ((dangerRect.bottom + 12).toFloat().coerceIn(innerTop, innerBottom)),
+                clampedX.coerceIn(innerLeft, innerRight) to ((dangerRect.top - 12).toFloat().coerceIn(innerTop, innerBottom))
+            )
+
+            val safeCandidate = candidates
+                .filter { (cx, cy) -> !dangerRect.contains(cx.roundToIntCompat(), cy.roundToIntCompat()) }
+                .minByOrNull { (cx, cy) -> kotlin.math.hypot((cx - clampedX).toDouble(), (cy - clampedY).toDouble()) }
+                ?: candidates
+                    .filter { (cx, cy) -> !overlayBounds.contains(cx.roundToIntCompat(), cy.roundToIntCompat()) }
+                    .maxByOrNull { (cx, cy) -> kotlin.math.hypot((cx - overlayBounds.centerX()).toDouble(), (cy - overlayBounds.centerY()).toDouble()) }
+
+            return safeCandidate ?: (clampedX to clampedY)
+        }
+
+        private fun Float.roundToIntCompat(): Int = kotlin.math.round(this).toInt()
 
         @androidx.annotation.VisibleForTesting
         fun isOfferProcessedForTesting(service: RapidoAccessibilityService, offerId: String): Boolean {
@@ -613,7 +674,7 @@ open class RapidoAccessibilityService : AccessibilityService() {
     private var lastProcessTime: Long = 0L
 
     @Volatile
-    private var lastCoordinateTapTime: Long = 0L
+    private var lastCoordinateTapTime: Long = -MIN_COORDINATE_TAP_INTERVAL_MS
 
     @Volatile
     private var lastMoreOrdersExpandTime: Long = 0L
@@ -1324,7 +1385,9 @@ open class RapidoAccessibilityService : AccessibilityService() {
             ) {
                 return true
             }
-            if (CHAT_OR_NOTIFICATION_REGEX.containsMatchIn(eventContent)) {
+            if (CHAT_OR_NOTIFICATION_REGEX.containsMatchIn(eventContent) &&
+                !TextAnalysisEngine.isTipBadgeNoise(eventContent)
+            ) {
                 return false
             }
         }
@@ -1442,18 +1505,6 @@ open class RapidoAccessibilityService : AccessibilityService() {
         // Sequential Queue Evaluation: Always evaluate offers via live entitlement-gated evaluator
         // (Free Mode with 0 active filters bypasses all locked/stale filters; Point-unlocked filters enforce only active unlocks; Pro Mode enforces all enabled filters)
         unprocessedOffers.forEachIndexed { index, offer ->
-            // Record in deduplication set ONLY when Auto-Click is enabled and access is active,
-            // so switching from VOICE to AUTO while the card is still visible picks it up immediately.
-            if (shouldRecordProcessed) {
-                synchronized(processedOfferIds) {
-                    if (processedOfferIds.size >= maxProcessedHistory) {
-                        val firstKey = processedOfferIds.iterator().next()
-                        processedOfferIds.remove(firstKey)
-                    }
-                    processedOfferIds.add(offer.id)
-                }
-            }
-
             val evaluation = evaluateOfferWithEffectiveLicensing(this, offer)
 
             evaluatedOffers.add(offer to evaluation)
@@ -1494,8 +1545,8 @@ open class RapidoAccessibilityService : AccessibilityService() {
         // Find best matching valid offer for auto-accept
         val matchingOffers = evaluatedOffers.filter { it.second.isAccepted }
         if (matchingOffers.isNotEmpty() && isAutoAccept) {
-            val hasActiveAccess = LicenseManager.hasAnyAutoAcceptCapability()
-            if (!hasActiveAccess) {
+            val hasActiveAccessNow = LicenseManager.hasAnyAutoAcceptCapability()
+            if (!hasActiveAccessNow) {
                 val topOffer = matchingOffers.first().first
                 AppSettings.addLog(
                     title = "Auto-Accept Restricted",
@@ -1507,8 +1558,8 @@ open class RapidoAccessibilityService : AccessibilityService() {
                 return
             }
 
-            val isAutoClick = AppSettings.isAutoClickEnabled(this)
-            if (!isAutoClick) {
+            val isAutoClickNow = AppSettings.isAutoClickEnabled(this)
+            if (!isAutoClickNow) {
                 // Voice-Only Mode (Auto Click Disabled / TTS Voice Announcement Only)
                 val topOffer = matchingOffers.first().first
                 AppSettings.addLog(
@@ -1529,6 +1580,23 @@ open class RapidoAccessibilityService : AccessibilityService() {
             )
             val bestOffer = bestCandidate.first
             val bestEvaluation = bestCandidate.second
+
+            // Record ONLY the selected bestOffer (and any already-invalid offers) in processedOfferIds;
+            // keep unselected valid offers eligible in case bestOffer expires or is taken by another driver.
+            if (shouldRecordProcessed) {
+                synchronized(processedOfferIds) {
+                    evaluatedOffers.filterNot { it.second.isAccepted }.forEach { (invalidOffer, _) ->
+                        if (processedOfferIds.size >= maxProcessedHistory) {
+                            processedOfferIds.remove(processedOfferIds.iterator().next())
+                        }
+                        processedOfferIds.add(invalidOffer.id)
+                    }
+                    if (processedOfferIds.size >= maxProcessedHistory) {
+                        processedOfferIds.remove(processedOfferIds.iterator().next())
+                    }
+                    processedOfferIds.add(bestOffer.id)
+                }
+            }
 
             isPendingExecution = true
             // Acceptance Speed:
@@ -1586,6 +1654,17 @@ open class RapidoAccessibilityService : AccessibilityService() {
                 )
             ) {
                 return
+            }
+
+            if (shouldRecordProcessed) {
+                synchronized(processedOfferIds) {
+                    evaluatedOffers.forEach { (invalidOffer, _) ->
+                        if (processedOfferIds.size >= maxProcessedHistory) {
+                            processedOfferIds.remove(processedOfferIds.iterator().next())
+                        }
+                        processedOfferIds.add(invalidOffer.id)
+                    }
+                }
             }
 
             // Smart Auto-Reject: Execute only if Pro Mode or at least 1 evaluation filter is BOTH unlocked & enabled
@@ -2071,9 +2150,38 @@ open class RapidoAccessibilityService : AccessibilityService() {
             if (clickable == null || !hasAuthoritativeViewId) {
                 // Jetpack Compose / anonymous button (blank viewIdResourceName) or non-clickable leaf:
                 // Dispatch coordinate tap gesture immediately with zero 450ms delay so total tap stays within 300–800ms.
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                // Guard against oversized whole-card targets so we never blind-tap the card middle instead of Accept.
+                val targetBounds = Rect()
+                targetNode.getBoundsInScreen(targetBounds)
+                val targetIsOversized = clickable == null && isNodeOversizedForCard(targetBounds, liveCardBounds, maxBtnHeight)
+                val safeChildAccept = if (targetIsOversized) {
+                    findAcceptNodeInBounds(targetNode, liveCardBounds)?.takeUnless { child ->
+                        val cb = Rect()
+                        child.getBoundsInScreen(cb)
+                        isNodeOversizedForCard(cb, liveCardBounds, maxBtnHeight)
+                    }
+                } else {
+                    null
+                }
+
+                // If Compose ACTION_CLICK returned true, quickly verify it didn't already dismiss the popup
+                // before sending a physical coordinate tap (which could hit the underlying screen).
+                var skipDuplicateGesture = false
+                if (clicked && clickable != null && !hasAuthoritativeViewId) {
+                    delay(35L)
+                    val postComposeRoots = getAllRootWindows()
+                    try {
+                        if (postComposeRoots.isNotEmpty() && !hasActiveRideOfferOnScreen(postComposeRoots)) {
+                            skipDuplicateGesture = true
+                        }
+                    } finally {
+                        for (r in postComposeRoots) recycleNode(r)
+                    }
+                }
+
+                if (!skipDuplicateGesture && (!targetIsOversized || safeChildAccept != null) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
                     if (allowForegroundBring && !isOverlayTarget && shouldBringTargetToForeground(
-                            targetNode = targetNode,
+                            targetNode = safeChildAccept ?: targetNode,
                             rootWindows = candidateWindows,
                             targetPkg = targetPkg,
                             screenWidthPx = screenWidthPx,
@@ -2083,7 +2191,7 @@ open class RapidoAccessibilityService : AccessibilityService() {
                         bringTargetAppToForeground()
                         delay(100L)
                     }
-                    val gestureNode = clickable ?: targetNode
+                    val gestureNode = clickable ?: safeChildAccept ?: targetNode
                     val gestureDispatched = try {
                         FloatingOverlayService.setTemporarilyUntouchable(true)
                         executeAutoAcceptGesture(gestureNode, randomComposeTapDurationMs())
@@ -2092,6 +2200,9 @@ open class RapidoAccessibilityService : AccessibilityService() {
                     }
                     clicked = gestureDispatched || clicked
                     Log.i(TAG, "executeCardAcceptClick: immediate Compose/coordinate gesture success=$gestureDispatched (overall=$clicked)")
+                }
+                if (safeChildAccept != null) {
+                    recycleNode(safeChildAccept)
                 }
             } else if (clicked) {
                 // Authoritative non-blank viewIdResourceName + ACTION_CLICK succeeded:
@@ -2330,7 +2441,11 @@ open class RapidoAccessibilityService : AccessibilityService() {
                             )
                         }
                         if (clickableTarget == null || !hasRetainedAuthoritativeViewId) {
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                            val rBounds = Rect()
+                            retainedAcceptNode.getBoundsInScreen(rBounds)
+                            val retainedOversized = clickableTarget == null &&
+                                isNodeOversizedForCard(rBounds, liveCardBounds, maxBtnHeight)
+                            if (!retainedOversized && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
                                 val gestureNode = clickableTarget ?: retainedAcceptNode
                                 val gestureDispatched = try {
                                     FloatingOverlayService.setTemporarilyUntouchable(true)
@@ -2994,33 +3109,65 @@ open class RapidoAccessibilityService : AccessibilityService() {
             return false
         }
 
-        // Strict rate-limiter (minimum 2000ms delay) on fallback coordinate taps to prevent rapid screen-tapping spam
+        // Guard against rapid-fire infinite loops while permitting fast Pro Mode transitions & retries
         val now = SystemClock.uptimeMillis()
         val elapsed = now - lastCoordinateTapTime
-        if (elapsed < MIN_COORDINATE_TAP_INTERVAL_MS) {
+        if (elapsed in 0L until MIN_COORDINATE_TAP_INTERVAL_MS) {
             Log.w(TAG, "dispatchTapAtCoordinates rate-limited: only ${elapsed}ms elapsed since last tap (min: ${MIN_COORDINATE_TAP_INTERVAL_MS}ms). Screen-tapping spam prevented.")
             return false
         }
-        lastCoordinateTapTime = now
 
         val (screenWidth, screenHeight) = getScreenDimensionsPx()
-        val (tapX, tapY) = computeJitteredTapCoordinates(
+        val overlayBounds = FloatingOverlayService.getCurrentOverlayBoundsOnScreen()
+        val (safeX, safeY) = computeOverlaySafeTapCoordinates(
             x = x,
             y = y,
+            bounds = bounds,
+            overlayBounds = overlayBounds,
+            screenWidth = screenWidth,
+            screenHeight = screenHeight
+        )
+        val (jitteredX, jitteredY) = computeJitteredTapCoordinates(
+            x = safeX,
+            y = safeY,
             bounds = bounds,
             screenWidth = screenWidth,
             screenHeight = screenHeight
         )
+        val (tapX, tapY) = if (overlayBounds != null && !overlayBounds.isEmpty &&
+            Rect(
+                overlayBounds.left - 14,
+                overlayBounds.top - 14,
+                overlayBounds.right + 14,
+                overlayBounds.bottom + 14
+            ).contains(kotlin.math.round(jitteredX).toInt(), kotlin.math.round(jitteredY).toInt())
+        ) {
+            // Do not allow random jitter to push a HUD-clear point back under the overlay circle
+            safeX to safeY
+        } else {
+            jitteredX to jitteredY
+        }
         val tapDurationMs = strokeDurationMs ?: randomTapDurationMs()
 
         // Prevent Floating Overlay Tap Interception:
-        // Set FloatingOverlayService to temporarily untouchable whenever the overlay is active
-        // so synthesized touch passes through to Rapido even if bounds differ.
-        val overlayBounds = FloatingOverlayService.getCurrentOverlayBoundsOnScreen()
+        // Commit FLAG_NOT_TOUCHABLE synchronously via Main looper and allow WindowManager/SurfaceFlinger settle time.
         val isOverlayActive = FloatingOverlayService.isServiceRunning || overlayBounds != null
-        FloatingOverlayService.setTemporarilyUntouchable(true)
+        val overlapsOverlay = overlayBounds != null && !overlayBounds.isEmpty &&
+            Rect(
+                overlayBounds.left - 14,
+                overlayBounds.top - 14,
+                overlayBounds.right + 14,
+                overlayBounds.bottom + 14
+            ).contains(kotlin.math.round(tapX).toInt(), kotlin.math.round(tapY).toInt())
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            FloatingOverlayService.setTemporarilyUntouchable(true)
+        } else {
+            withContext(Dispatchers.Main) {
+                FloatingOverlayService.setTemporarilyUntouchable(true)
+            }
+        }
         if (isOverlayActive) {
-            delay(60L)
+            delay(if (overlapsOverlay) 120L else 70L)
         }
 
         return try {
@@ -3071,13 +3218,28 @@ open class RapidoAccessibilityService : AccessibilityService() {
                 Log.w(TAG, "dispatchTapAtCoordinates timed out waiting for GestureResultCallback at ($tapX, $tapY)")
                 false
             }
-            if (gestureResult && isOverlayActive) {
-                delay(100L)
+            if (gestureResult) {
+                lastCoordinateTapTime = SystemClock.uptimeMillis()
+                if (isOverlayActive) {
+                    delay(100L)
+                }
             }
             gestureResult
         } finally {
             FloatingOverlayService.setTemporarilyUntouchable(false)
         }
+    }
+
+    private fun isNodeOversizedForCard(nodeBounds: Rect, cardBounds: Rect, maxBtnHeight: Int = maxButtonHeightPx()): Boolean {
+        if (nodeBounds.isEmpty) return false
+        if (nodeBounds.height() > maxBtnHeight) return true
+        if (!cardBounds.isEmpty) {
+            if (nodeBounds.height() > cardBounds.height() * 0.45f) return true
+            val cardArea = cardBounds.width().toLong() * cardBounds.height()
+            val nodeArea = nodeBounds.width().toLong() * nodeBounds.height()
+            if (cardArea > 0 && nodeArea > (cardArea * 0.70)) return true
+        }
+        return false
     }
 
     suspend fun findAndClickAcceptButton(root: AccessibilityNodeInfo? = null): Boolean {

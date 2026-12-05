@@ -149,6 +149,23 @@ class FloatingOverlayService : Service() {
         @Volatile
         private var isTemporarilyUntouchable: Boolean = false
 
+        @Volatile
+        private var lastUntouchableEndedElapsedMs: Long = 0L
+
+        private fun safeElapsedRealtime(): Long = try {
+            SystemClock.elapsedRealtime()
+        } catch (_: Throwable) {
+            System.currentTimeMillis()
+        }
+
+        private fun isTouchSuppressedByAutoTap(): Boolean {
+            if (isTemporarilyUntouchable) return true
+            val endedAt = lastUntouchableEndedElapsedMs
+            if (endedAt <= 0L) return false
+            val sinceEnd = safeElapsedRealtime() - endedAt
+            return sinceEnd in 0L..250L
+        }
+
         private val untouchableSafetyResetRunnable = Runnable {
             if (isTemporarilyUntouchable) {
                 Log.w(TAG, "Auto-resetting stuck FLAG_NOT_TOUCHABLE after ${UNTOUCHABLE_SAFETY_TIMEOUT_MS}ms safety timeout")
@@ -194,7 +211,13 @@ class FloatingOverlayService : Service() {
          * Includes an automatic 2000ms safety reset timer so FLAG_NOT_TOUCHABLE can never remain stuck.
          */
         fun setTemporarilyUntouchable(untouchable: Boolean) {
+            val wasUntouchable = isTemporarilyUntouchable
             isTemporarilyUntouchable = untouchable
+            if (wasUntouchable && !untouchable) {
+                lastUntouchableEndedElapsedMs = safeElapsedRealtime()
+            } else if (untouchable) {
+                lastUntouchableEndedElapsedMs = 0L
+            }
             val instance = activeInstance ?: return
             instance.mainHandler.removeCallbacks(untouchableSafetyResetRunnable)
             if (untouchable) {
@@ -713,6 +736,9 @@ class FloatingOverlayService : Service() {
 
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
+                    if (isTouchSuppressedByAutoTap()) {
+                        return@setOnTouchListener false
+                    }
                     if (!isTemporarilyUntouchable &&
                         (params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE) != 0
                     ) {
@@ -797,7 +823,9 @@ class FloatingOverlayService : Service() {
                     isDragging = false
                     activePointerId = MotionEvent.INVALID_POINTER_ID
 
-                    if (shouldToggleModeOnTouchEnd(MotionEvent.ACTION_UP, wasDragging, pressDuration)) {
+                    if (!isTouchSuppressedByAutoTap() &&
+                        shouldToggleModeOnTouchEnd(MotionEvent.ACTION_UP, wasDragging, pressDuration)
+                    ) {
                         // Regular Click Action: Toggle Mode
                         performHapticFeedback(strong = false)
                         toggleMode()

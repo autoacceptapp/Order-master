@@ -705,8 +705,6 @@ class AuditRegressionTest {
         )
 
         // Case A: Auto-Click disabled (Voice-Only mode) -> offer must NOT be added to processedOfferIds
-        AppSettings.setAutoAcceptEnabled(context, true)
-        AppSettings.setAutoClickEnabled(context, false)
         LicenseManager.saveAuthoritativeLicensingCache(
             context = context,
             passTier = PassTier.DAILY,
@@ -717,6 +715,8 @@ class AuditRegressionTest {
         )
         LicenseManager.refreshAccessStatus(context)
         assertTrue(LicenseManager.isAccessGranted())
+        AppSettings.setAutoAcceptEnabled(context, true)
+        AppSettings.setAutoClickEnabled(context, false)
 
         service.processOrderQueue(listOf(offer), emptyList(), isProMode = true)
         assertFalse(
@@ -734,6 +734,7 @@ class AuditRegressionTest {
 
         // Clean up
         RapidoAccessibilityService.clearProcessedOffersForTesting(service)
+        service.onDestroy()
     }
 
     @Test
@@ -2069,6 +2070,193 @@ class AuditRegressionTest {
             service.onDestroy()
         }
     }
+
+    @Test
+    fun `floating popup over another app parses left-edge fare and rejects oversized clickable card wrapper`() {
+        fun composeNode(bounds: Rect, text: String? = null, clickable: Boolean = false): AccessibilityNodeInfo {
+            @Suppress("DEPRECATION")
+            val node = AccessibilityNodeInfo.obtain()
+            node.className = "android.view.View"
+            node.packageName = RapidoAccessibilityService.TARGET_PACKAGE
+            node.viewIdResourceName = null
+            if (text != null) node.text = text
+            node.isClickable = clickable
+            node.isEnabled = true
+            node.setBoundsInScreen(bounds)
+            return node
+        }
+
+        val root = composeNode(Rect(0, 0, 1080, 2400))
+        // Clickable outer popup card wrapper spanning 95% width (left = 27 < 16% screenWidth)
+        val popupCard = composeNode(Rect(27, 80, 1053, 880), clickable = true)
+        val serviceTag = composeNode(Rect(54, 100, 210, 140), text = "Auto")
+        // Fare & pickup distance both sit inside left 22% (x <= 237px on 1080px screen!)
+        val fareNode = composeNode(Rect(54, 150, 210, 220), text = "₹55")
+        val pickupDist = composeNode(Rect(125, 250, 230, 300), text = "0.1 km")
+        val pickupAddr = composeNode(Rect(125, 305, 980, 380), text = "Crystall Mall area - Shakti Nagar")
+        val dropDist = composeNode(Rect(125, 410, 350, 460), text = "3.3 km")
+        val dropAddr = composeNode(Rect(125, 465, 980, 520), text = "Nana Mava - Cha Vala Cafe")
+        val rejectBtn = composeNode(Rect(54, 740, 185, 855), text = "-", clickable = true)
+        val acceptBtnContainer = composeNode(Rect(225, 740, 1025, 855), clickable = true)
+        val acceptLabel = composeNode(Rect(550, 770, 700, 825), text = "Accept")
+        val seeMoreNode = composeNode(Rect(300, 895, 780, 955), text = "See 1 more orders >", clickable = true)
+
+        org.robolectric.Shadows.shadowOf(acceptBtnContainer).addChild(acceptLabel)
+        listOf(serviceTag, fareNode, pickupDist, pickupAddr, dropDist, dropAddr, rejectBtn, acceptBtnContainer).forEach {
+            org.robolectric.Shadows.shadowOf(popupCard).addChild(it)
+        }
+        org.robolectric.Shadows.shadowOf(root).addChild(popupCard)
+        org.robolectric.Shadows.shadowOf(root).addChild(seeMoreNode)
+
+        val offers = RideOfferParser.parseCards(listOf(root), screenWidthPx = 1080)
+        assertEquals("Floating popup with left-edge fare must parse exactly 1 offer", 1, offers.size)
+        val offer = offers.first()
+        assertEquals(55.0, offer.totalFare!!, 0.01)
+        assertEquals(0.1, offer.pickupDistanceKm!!, 0.01)
+        assertEquals(3.3, offer.dropDistanceKm!!, 0.01)
+        assertTrue(offer.hasAcceptButton)
+
+        val acceptBounds = Rect()
+        offer.acceptButton?.getBoundsInScreen(acceptBounds)
+        assertTrue(
+            "Accept button bounds ($acceptBounds) must target button height <= 150px, NOT whole popup card",
+            acceptBounds.height() in 40..150 && acceptBounds.top >= 700
+        )
+    }
+
+    @Test
+    fun `3 Orders scrollable Compose LazyColumn isolates Card 1 from partially clipped Card 2 and left sidebar`() {
+        fun composeNode(bounds: Rect, text: String? = null, clickable: Boolean = false, scrollable: Boolean = false): AccessibilityNodeInfo {
+            @Suppress("DEPRECATION")
+            val node = AccessibilityNodeInfo.obtain()
+            node.className = "android.view.View"
+            node.packageName = RapidoAccessibilityService.TARGET_PACKAGE
+            if (text != null) node.text = text
+            node.isClickable = clickable
+            node.isEnabled = true
+            node.isScrollable = scrollable
+            node.setBoundsInScreen(bounds)
+            return node
+        }
+
+        val root = composeNode(Rect(0, 0, 1080, 2400))
+
+        val leftSidebar = composeNode(Rect(0, 120, 176, 900))
+        org.robolectric.Shadows.shadowOf(leftSidebar).addChild(composeNode(Rect(20, 200, 150, 250), text = "₹70"))
+        org.robolectric.Shadows.shadowOf(leftSidebar).addChild(composeNode(Rect(20, 420, 150, 470), text = "₹110"))
+        org.robolectric.Shadows.shadowOf(root).addChild(leftSidebar)
+
+        // Scrollable Compose LazyColumn under height <= 1800 containing Card 1 + partial Card 2 (Accept clipped)
+        val lazyColumn = composeNode(Rect(196, 120, 1056, 1750), scrollable = true)
+        val card1 = composeNode(Rect(200, 200, 1048, 860))
+        val c1Fare = composeNode(Rect(230, 260, 520, 330), text = "₹55 + ₹10")
+        val c1Tip = composeNode(Rect(230, 340, 720, 385), text = "Customer added ₹10.0 extra")
+        val c1Pickup = composeNode(Rect(280, 400, 480, 445), text = "1.7 km")
+        val c1Drop = composeNode(Rect(280, 520, 480, 565), text = "2.9 km")
+        val c1Accept = composeNode(Rect(390, 720, 1010, 830), text = "Accept", clickable = true)
+        listOf(c1Fare, c1Tip, c1Pickup, c1Drop, c1Accept).forEach {
+            org.robolectric.Shadows.shadowOf(card1).addChild(it)
+        }
+
+        val card2Partial = composeNode(Rect(200, 900, 1048, 1700))
+        val c2Fare = composeNode(Rect(230, 960, 420, 1030), text = "₹57")
+        val c2Dist = composeNode(Rect(280, 1100, 480, 1145), text = "0.8 km")
+        listOf(c2Fare, c2Dist).forEach {
+            org.robolectric.Shadows.shadowOf(card2Partial).addChild(it)
+        }
+
+        org.robolectric.Shadows.shadowOf(lazyColumn).addChild(card1)
+        org.robolectric.Shadows.shadowOf(lazyColumn).addChild(card2Partial)
+        org.robolectric.Shadows.shadowOf(root).addChild(lazyColumn)
+
+        val offers = RideOfferParser.parseCards(listOf(root), screenWidthPx = 1080)
+        assertEquals("Only complete Card 1 should be parsed, not merged LazyColumn", 1, offers.size)
+        assertEquals(65.0, offers[0].totalFare!!, 0.01)
+        assertEquals(1.7, offers[0].pickupDistanceKm!!, 0.01)
+        assertEquals(2.9, offers[0].dropDistanceKm!!, 0.01)
+    }
+
+    @Test
+    fun `computeOverlaySafeTapCoordinates shifts tap off overlapping HUD onto uncovered Accept button pixels`() {
+        val acceptBounds = Rect(390, 1080, 990, 1210)
+        val overlayBounds = Rect(500, 1060, 680, 1240)
+
+        val (safeX, safeY) = RapidoAccessibilityService.computeOverlaySafeTapCoordinates(
+            x = acceptBounds.centerX().toFloat(),
+            y = acceptBounds.centerY().toFloat(),
+            bounds = acceptBounds,
+            overlayBounds = overlayBounds,
+            screenWidth = 1080f,
+            screenHeight = 2400f
+        )
+
+        assertTrue(
+            "Safe X ($safeX) must stay inside Accept button bounds $acceptBounds",
+            safeX >= acceptBounds.left && safeX <= acceptBounds.right
+        )
+        assertTrue(
+            "Safe Y ($safeY) must stay inside Accept button bounds $acceptBounds",
+            safeY >= acceptBounds.top && safeY <= acceptBounds.bottom
+        )
+        assertFalse(
+            "Safe coordinate ($safeX, $safeY) must not land inside HUD overlay $overlayBounds",
+            overlayBounds.contains(safeX.toInt(), safeY.toInt())
+        )
+    }
+
+    @Test
+    fun `processOrderQueue records only selected bestOffer in processedOfferIds leaving secondary offers eligible`() {
+        val service = RapidoAccessibilityService()
+        RapidoAccessibilityService.clearProcessedOffersForTesting(service)
+
+        try {
+            GlobalAdminManager.setBanStateForTesting(UserBanState.NotBanned)
+            LicenseManager.saveAuthoritativeLicensingCache(
+                context = context,
+                passTier = PassTier.DAILY,
+                passExpiry = System.currentTimeMillis() + 86_400_000L,
+                trialClaimed = 0L,
+                trialExpiry = 0L,
+                trialUsed = true
+            )
+            LicenseManager.refreshAccessStatus(context)
+            AppSettings.setAutoAcceptEnabled(context, true)
+            AppSettings.setAutoClickEnabled(context, true)
+
+            val offerLow = ParsedRideOffer(
+                cardId = "multi_low_55",
+                rawText = "₹55 1.0 km 3.0 km Accept",
+                totalFare = 55.0,
+                pickupDistanceKm = 1.0,
+                dropDistanceKm = 3.0,
+                hasAcceptButton = true,
+                bounds = Rect(200, 200, 1040, 800)
+            )
+            val offerHigh = ParsedRideOffer(
+                cardId = "multi_high_110",
+                rawText = "₹110 1.2 km 5.0 km Accept",
+                totalFare = 110.0,
+                pickupDistanceKm = 1.2,
+                dropDistanceKm = 5.0,
+                hasAcceptButton = true,
+                bounds = Rect(200, 840, 1040, 1440)
+            )
+
+            service.processOrderQueue(listOf(offerLow, offerHigh), emptyList(), isProMode = true)
+
+            assertTrue(
+                "Selected highest-fare offer must be marked processed",
+                RapidoAccessibilityService.isOfferProcessedForTesting(service, offerHigh.id)
+            )
+            assertFalse(
+                "Unselected secondary valid offer must NOT be poisoned in processedOfferIds",
+                RapidoAccessibilityService.isOfferProcessedForTesting(service, offerLow.id)
+            )
+        } finally {
+            service.onDestroy()
+        }
+    }
 }
+
 
 

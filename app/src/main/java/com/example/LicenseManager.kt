@@ -599,9 +599,9 @@ object LicenseManager {
     private const val SERVICE_ACTIVE_MASK_FALSE = 0x7E2B5D80L
 
     private fun safeElapsedRealtime(): Long = try {
-        SystemClock.elapsedRealtime()
+        SystemClock.elapsedRealtime().coerceAtLeast(1L)
     } catch (_: Throwable) {
-        System.currentTimeMillis()
+        System.currentTimeMillis().coerceAtLeast(1L)
     }
 
     @Volatile

@@ -90,6 +90,32 @@ object RideOfferParser {
             (bounds.centerX() < cutoffX && bounds.width() < maxSidebarWidth)
     }
 
+    /**
+     * Returns true when [bounds] belongs to a single full-width / left-aligned card
+     * (e.g., Rapido's floating popup dialog over other apps or the "1 Order" screen),
+     * where the card itself starts near the left edge (<= 16% screen width) and spans
+     * >= 72% of screen width. Such single cards have NO left mini-tab sidebar inside them,
+     * so fares ("₹55", "₹82") and distances ("0.1 km") near the left edge must be parsed.
+     */
+    private fun isFullWidthSingleCardBounds(bounds: Rect, screenWidthPx: Int): Boolean {
+        if (bounds.isEmpty || screenWidthPx <= 0) return false
+        val maxLeftX = (screenWidthPx * 0.16f).toInt()
+        val minWidthPx = (screenWidthPx * 0.72f).toInt()
+        return bounds.left <= maxLeftX &&
+            bounds.width() >= minWidthPx &&
+            bounds.height() in 100..1850
+    }
+
+    private fun shouldExcludeLeftSidebarInside(
+        node: AccessibilityNodeInfo,
+        bounds: Rect,
+        screenWidthPx: Int
+    ): Boolean {
+        if (screenWidthPx <= 0 || bounds.isEmpty) return true
+        if (isAggregateCollectionContainer(node) || hasChildCardViews(node)) return true
+        return !isFullWidthSingleCardBounds(bounds, screenWidthPx)
+    }
+
     fun isSeeMoreOrdersText(text: String): Boolean {
         val trimmed = text.trim()
         if (trimmed.isEmpty() || trimmed.length > 80) return false
@@ -301,8 +327,12 @@ object RideOfferParser {
         if (containers.isEmpty()) {
             val acceptCount = countAcceptNodesInSubtree(root, maxCount = 2, screenWidthPx = effectiveWidth)
             if (acceptCount == 1) {
-                val acceptNode = findAcceptNodeInSubtree(root, effectiveWidth)
-                val hasFare = containsFareInSubtree(root, effectiveWidth)
+                val rootBounds = Rect()
+                root.getBoundsInScreen(rootBounds)
+                val excludeSidebar = shouldExcludeLeftSidebarInside(root, rootBounds, effectiveWidth)
+                val acceptNode = findAcceptNodeInSubtree(root, effectiveWidth, excludeLeftSidebar = excludeSidebar)
+                val hasFare = containsFareInSubtree(root, effectiveWidth, excludeLeftSidebar = excludeSidebar) ||
+                    (!hasChildCardViews(root) && !isAggregateCollectionContainer(root) && containsFareInSubtree(root, effectiveWidth, excludeLeftSidebar = false))
                 try {
                     if (acceptNode != null && hasFare) {
                         @Suppress("DEPRECATION")
@@ -336,7 +366,7 @@ object RideOfferParser {
 
         val selectedContainers = mutableListOf<AccessibilityNodeInfo>()
         val seenBoundsKeys = mutableSetOf<String>()
-        val maxAncestorLevels = 12
+        val maxAncestorLevels = 18
 
         try {
             for (acceptNode in acceptNodes) {
@@ -351,18 +381,24 @@ object RideOfferParser {
                             val parentBounds = Rect()
                             currentParent.getBoundsInScreen(parentBounds)
                             if (!isLeftSidebarNode(parentBounds, effectiveWidth)) {
+                                val excludeSidebarInside = shouldExcludeLeftSidebarInside(
+                                    currentParent,
+                                    parentBounds,
+                                    effectiveWidth
+                                )
                                 val acceptCount = countAcceptNodesInSubtree(
                                     currentParent,
                                     maxCount = 2,
-                                    screenWidthPx = effectiveWidth
+                                    screenWidthPx = effectiveWidth,
+                                    excludeLeftSidebar = excludeSidebarInside
                                 )
                                 if (acceptCount >= 2) {
                                     // Merged into a multi-card ancestor; no higher ancestor can be a single card
                                     break
                                 }
                                 if (acceptCount == 1 &&
-                                    containsFareInSubtree(currentParent, effectiveWidth) &&
-                                    containsDistanceInSubtree(currentParent, effectiveWidth)
+                                    containsFareInSubtree(currentParent, effectiveWidth, excludeLeftSidebar = excludeSidebarInside) &&
+                                    containsDistanceInSubtree(currentParent, effectiveWidth, excludeLeftSidebar = excludeSidebarInside)
                                 ) {
                                     selectedContainer = currentParent
                                     matched = true
@@ -476,7 +512,8 @@ object RideOfferParser {
     fun countAcceptNodesInSubtree(
         root: AccessibilityNodeInfo,
         maxCount: Int = 2,
-        screenWidthPx: Int = 0
+        screenWidthPx: Int = 0,
+        excludeLeftSidebar: Boolean = true
     ): Int {
         val queue = ArrayDeque<AccessibilityNodeInfo>()
         @Suppress("DEPRECATION")
@@ -493,7 +530,7 @@ object RideOfferParser {
                 }
                 val node = queue.removeFirst()
                 try {
-                    if (screenWidthPx > 0) {
+                    if (excludeLeftSidebar && screenWidthPx > 0) {
                         val b = Rect()
                         node.getBoundsInScreen(b)
                         if (isLeftSidebarNode(b, screenWidthPx)) {
@@ -556,11 +593,22 @@ object RideOfferParser {
 
     private fun isAggregateCollectionContainer(node: AccessibilityNodeInfo): Boolean {
         val className = (node.className?.toString() ?: "").lowercase(Locale.ROOT)
-        return className.contains("recyclerview") ||
+        if (className.contains("recyclerview") ||
             className.contains("listview") ||
             className.contains("gridview") ||
             className.contains("viewpager") ||
             className.contains("scrollview")
+        ) {
+            return true
+        }
+        if (node.isScrollable) {
+            return true
+        }
+        val collInfo = try { node.collectionInfo } catch (_: Exception) { null }
+        if (collInfo != null && (collInfo.rowCount > 1 || collInfo.columnCount > 1)) {
+            return true
+        }
+        return false
     }
 
     /**
@@ -575,12 +623,10 @@ object RideOfferParser {
         val viewId = (node.viewIdResourceName ?: "").lowercase(Locale.ROOT)
         val className = (node.className?.toString() ?: "").lowercase(Locale.ROOT)
 
-        if (screenWidthPx > 0) {
-            val bounds = Rect()
-            node.getBoundsInScreen(bounds)
-            if (isLeftSidebarNode(bounds, screenWidthPx)) {
-                return false
-            }
+        val bounds = Rect()
+        node.getBoundsInScreen(bounds)
+        if (screenWidthPx > 0 && isLeftSidebarNode(bounds, screenWidthPx)) {
+            return false
         }
 
         // Exclude aggregate collection / scroll containers
@@ -588,14 +634,21 @@ object RideOfferParser {
             return false
         }
 
-        // An aggregate layout holding multiple Accept buttons must NEVER be treated as a single card container
-        val acceptCount = countAcceptNodesInSubtree(node, maxCount = 2, screenWidthPx = screenWidthPx)
-        if (acceptCount > 1) {
+        // An outer container holding child card views must NEVER be treated as a single card container
+        if (hasChildCardViews(node)) {
             return false
         }
 
-        // An outer container holding child card views must NEVER be treated as a single card container
-        if (hasChildCardViews(node)) {
+        val excludeSidebarInside = shouldExcludeLeftSidebarInside(node, bounds, screenWidthPx)
+
+        // An aggregate layout holding multiple Accept buttons must NEVER be treated as a single card container
+        val acceptCount = countAcceptNodesInSubtree(
+            node,
+            maxCount = 2,
+            screenWidthPx = screenWidthPx,
+            excludeLeftSidebar = excludeSidebarInside
+        )
+        if (acceptCount > 1) {
             return false
         }
 
@@ -623,7 +676,7 @@ object RideOfferParser {
 
         // 2. ClassName is a CardView or MaterialCardView with children
         if ((className.contains("cardview") || className.contains("materialcardview")) && node.childCount > 0) {
-            val hasAccept = findAcceptNodeInSubtree(node, screenWidthPx)
+            val hasAccept = findAcceptNodeInSubtree(node, screenWidthPx, excludeLeftSidebar = excludeSidebarInside)
             if (hasAccept != null) {
                 recycleNode(hasAccept)
                 return true
@@ -632,10 +685,8 @@ object RideOfferParser {
 
         // 3. Isolated ViewGroup that directly bounds exactly one Accept button and contains a Fare symbol
         if (node.childCount >= 2 && acceptCount == 1) {
-            val bounds = Rect()
-            node.getBoundsInScreen(bounds)
-            if (bounds.width() > 250 && bounds.height() in 100..1800) {
-                if (containsFareInSubtree(node, screenWidthPx)) {
+            if (bounds.width() > 250 && bounds.height() in 100..1850) {
+                if (containsFareInSubtree(node, screenWidthPx, excludeLeftSidebar = excludeSidebarInside)) {
                     return true
                 }
             }
@@ -666,13 +717,18 @@ object RideOfferParser {
         var acceptButtonByViewId: AccessibilityNodeInfo? = null
         var acceptButtonByText: AccessibilityNodeInfo? = null
 
-        // Collect all distinct text nodes strictly inside this card container in pre-order DFS
-        // so deeply nested Jetpack Compose cards preserve visual top-to-bottom reading order.
         val containerHasMultipleAccepts = countAcceptNodesInSubtree(
             container,
             maxCount = 2,
             screenWidthPx = screenWidthPx
         ) > 1
+        // Inside an isolated full-width card (popup dialog / "1 Order"), left-edge nodes hold fares/distances,
+        // not a sidebar tab strip — unless this container unexpectedly spans multiple cards/collections.
+        val excludeLeftSidebarInCard = containerHasMultipleAccepts ||
+            shouldExcludeLeftSidebarInside(container, cardBounds, screenWidthPx)
+
+        // Collect all distinct text nodes strictly inside this card container in pre-order DFS
+        // so deeply nested Jetpack Compose cards preserve visual top-to-bottom reading order.
         val stack = ArrayDeque<AccessibilityNodeInfo>()
         @Suppress("DEPRECATION")
         stack.addFirst(AccessibilityNodeInfo.obtain(container))
@@ -697,9 +753,9 @@ object RideOfferParser {
 
                 try {
                     // Strict layout boundary isolation: Never traverse into the left-side mini-tab strip
-                    // (`x < 22%` width), and skip nested child card containers if container spans >1 card.
+                    // (`x < 22%` width) when present, and skip nested child card containers if container spans >1 card.
                     if (!currentIsRoot) {
-                        if (screenWidthPx > 0) {
+                        if (excludeLeftSidebarInCard && screenWidthPx > 0) {
                             val nodeBounds = Rect()
                             node.getBoundsInScreen(nodeBounds)
                             if (isLeftSidebarNode(nodeBounds, screenWidthPx)) {
@@ -986,15 +1042,35 @@ object RideOfferParser {
         return TextAnalysisEngine.locationCleaner(text)
     }
 
+    private fun isOversizedButtonContainer(bounds: Rect, cardBounds: Rect): Boolean {
+        if (bounds.isEmpty) return false
+        val density = try {
+            Resources.getSystem().displayMetrics.density.takeIf { it > 0f } ?: 1.0f
+        } catch (_: Exception) {
+            1.0f
+        }
+        val maxBtnHeight = maxOf(400, (120f * density).toInt())
+        if (bounds.height() > maxBtnHeight) return true
+        if (!cardBounds.isEmpty) {
+            if (bounds.height() > cardBounds.height() * 0.45f) return true
+            val cardArea = cardBounds.width().toLong() * cardBounds.height()
+            val nodeArea = bounds.width().toLong() * bounds.height()
+            if (cardArea > 0 && nodeArea > (cardArea * 0.70)) return true
+        }
+        return false
+    }
+
     private fun resolveClickableAcceptWithinCard(
         node: AccessibilityNodeInfo,
         cardBounds: Rect
     ): AccessibilityNodeInfo {
-        if (node.isClickable && node.isEnabled) {
+        val nodeBounds = Rect()
+        node.getBoundsInScreen(nodeBounds)
+        if (node.isClickable && node.isEnabled && !isOversizedButtonContainer(nodeBounds, cardBounds)) {
             @Suppress("DEPRECATION")
             return AccessibilityNodeInfo.obtain(node)
         }
-        val clickableParent = findClickableParent(node)
+        val clickableParent = findClickableParent(node, cardBounds)
         if (clickableParent != null) {
             val parentBounds = Rect()
             clickableParent.getBoundsInScreen(parentBounds)
@@ -1003,7 +1079,7 @@ object RideOfferParser {
                     parentBounds.bottom <= cardBounds.bottom + 12 &&
                     parentBounds.left >= cardBounds.left - 12 &&
                     parentBounds.right <= cardBounds.right + 12)
-            if (parentFitsCard) {
+            if (parentFitsCard && !isOversizedButtonContainer(parentBounds, cardBounds)) {
                 return clickableParent
             }
             recycleNode(clickableParent)
@@ -1075,7 +1151,8 @@ object RideOfferParser {
 
     private fun findAcceptNodeInSubtree(
         root: AccessibilityNodeInfo,
-        screenWidthPx: Int = 0
+        screenWidthPx: Int = 0,
+        excludeLeftSidebar: Boolean = true
     ): AccessibilityNodeInfo? {
         val queue = ArrayDeque<AccessibilityNodeInfo>()
         @Suppress("DEPRECATION")
@@ -1091,7 +1168,7 @@ object RideOfferParser {
                     break
                 }
                 val node = queue.removeFirst()
-                if (screenWidthPx > 0) {
+                if (excludeLeftSidebar && screenWidthPx > 0) {
                     val b = Rect()
                     node.getBoundsInScreen(b)
                     if (isLeftSidebarNode(b, screenWidthPx)) {
@@ -1137,7 +1214,8 @@ object RideOfferParser {
 
     private fun containsFareInSubtree(
         root: AccessibilityNodeInfo,
-        screenWidthPx: Int = 0
+        screenWidthPx: Int = 0,
+        excludeLeftSidebar: Boolean = true
     ): Boolean {
         val queue = ArrayDeque<AccessibilityNodeInfo>()
         @Suppress("DEPRECATION")
@@ -1154,7 +1232,7 @@ object RideOfferParser {
                 break
             }
             val node = queue.removeFirst()
-            if (screenWidthPx > 0) {
+            if (excludeLeftSidebar && screenWidthPx > 0) {
                 val b = Rect()
                 node.getBoundsInScreen(b)
                 if (isLeftSidebarNode(b, screenWidthPx)) {
@@ -1188,7 +1266,8 @@ object RideOfferParser {
 
     private fun containsDistanceInSubtree(
         root: AccessibilityNodeInfo,
-        screenWidthPx: Int = 0
+        screenWidthPx: Int = 0,
+        excludeLeftSidebar: Boolean = true
     ): Boolean {
         val queue = ArrayDeque<AccessibilityNodeInfo>()
         @Suppress("DEPRECATION")
@@ -1204,7 +1283,7 @@ object RideOfferParser {
                 }
                 val node = queue.removeFirst()
                 try {
-                    if (screenWidthPx > 0) {
+                    if (excludeLeftSidebar && screenWidthPx > 0) {
                         val b = Rect()
                         node.getBoundsInScreen(b)
                         if (isLeftSidebarNode(b, screenWidthPx)) {
@@ -1245,10 +1324,21 @@ object RideOfferParser {
         return false
     }
 
-    private fun findClickableParent(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+    private fun findClickableParent(
+        node: AccessibilityNodeInfo,
+        cardBounds: Rect = Rect()
+    ): AccessibilityNodeInfo? {
         var current: AccessibilityNodeInfo? = node.parent
         var depth = 0
-        while (current != null && depth < 6) {
+        while (current != null && depth < 8) {
+            if (!cardBounds.isEmpty) {
+                val parentBounds = Rect()
+                current.getBoundsInScreen(parentBounds)
+                if (isOversizedButtonContainer(parentBounds, cardBounds)) {
+                    recycleNode(current)
+                    return null
+                }
+            }
             if (current.isClickable && current.isEnabled) {
                 return current
             }
