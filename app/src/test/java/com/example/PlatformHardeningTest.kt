@@ -920,12 +920,15 @@ class PlatformHardeningTest {
 
             val trustedPkgInfo = android.content.pm.PackageInfo().apply {
                 packageName = context.packageName
+                val cert = android.content.pm.Signature(trustedCertBytes)
                 signingInfo = android.content.pm.SigningInfo(
                     3,
-                    listOf(android.content.pm.Signature(trustedCertBytes)),
+                    listOf(cert),
                     emptyList(),
                     null
-                )
+                ).also {
+                    Shadows.shadowOf(it).setSignatures(arrayOf(cert))
+                }
             }
             assertTrue(
                 "Test fixture SigningInfo must expose apkContentsSigners",
@@ -943,12 +946,15 @@ class PlatformHardeningTest {
             // 2. Fail-closed when downloaded APK signature mismatches installed signature
             val untrustedPkgInfo = android.content.pm.PackageInfo().apply {
                 packageName = context.packageName
+                val cert = android.content.pm.Signature(untrustedCertBytes)
                 signingInfo = android.content.pm.SigningInfo(
                     3,
-                    listOf(android.content.pm.Signature(untrustedCertBytes)),
+                    listOf(cert),
                     emptyList(),
                     null
-                )
+                ).also {
+                    Shadows.shadowOf(it).setSignatures(arrayOf(cert))
+                }
             }
             ApkDownloader.packageArchiveInfoProviderForTesting = { _, _ -> untrustedPkgInfo }
             ApkDownloader.installedSignatureSha256ProviderForTesting = { trustedSha256 }

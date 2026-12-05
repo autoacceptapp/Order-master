@@ -56,8 +56,15 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.ui.graphics.Brush
 import com.example.AppSettings
 import com.example.SupportedLanguage
+import com.example.ui.theme.DarkBackground
+import com.example.ui.theme.DarkElevatedSurface
+import com.example.ui.theme.DarkSurface
+import com.example.ui.theme.PrimaryEmerald
+import com.example.ui.theme.SurfaceStroke
 
 /**
  * Dedicated Splash & First-Launch Language Selection Screen for Order Master.
@@ -99,7 +106,15 @@ private fun LanguageSelectionView(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
+            .background(
+                Brush.verticalGradient(
+                    listOf(
+                        PrimaryEmerald.copy(alpha = 0.10f),
+                        DarkBackground,
+                        DarkBackground
+                    )
+                )
+            )
             .statusBarsPadding()
             .navigationBarsPadding()
             .testTag("language_selection_screen")
@@ -113,15 +128,23 @@ private fun LanguageSelectionView(
         ) {
             Surface(
                 shape = CircleShape,
-                color = MaterialTheme.colorScheme.primaryContainer,
-                modifier = Modifier.size(64.dp)
+                color = DarkElevatedSurface,
+                border = BorderStroke(1.5.dp, PrimaryEmerald.copy(alpha = 0.45f)),
+                modifier = Modifier.size(68.dp)
             ) {
-                Box(contentAlignment = Alignment.Center) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier.background(
+                        Brush.radialGradient(
+                            listOf(PrimaryEmerald.copy(alpha = 0.25f), Color.Transparent)
+                        )
+                    )
+                ) {
                     Icon(
                         imageVector = Icons.Default.Language,
                         contentDescription = "Language Selector",
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(36.dp)
+                        tint = PrimaryEmerald,
+                        modifier = Modifier.size(34.dp)
                     )
                 }
             }
@@ -185,16 +208,21 @@ private fun LanguageSelectionView(
 
         // Bottom CTA Action Bar
         Surface(
-            color = MaterialTheme.colorScheme.surface,
-            tonalElevation = 8.dp,
+            color = DarkSurface,
+            tonalElevation = 0.dp,
             shadowElevation = 8.dp,
             modifier = Modifier.fillMaxWidth()
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 16.dp)
-            ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                HorizontalDivider(
+                    thickness = 1.dp,
+                    color = SurfaceStroke.copy(alpha = 0.75f)
+                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 16.dp)
+                ) {
                 val selectedLangObj = AppSettings.SUPPORTED_LANGUAGES.find { it.code == selectedLanguageCode }
                 val labelText = if (selectedLanguageCode == "en") {
                     "Continue in English"
@@ -230,6 +258,7 @@ private fun LanguageSelectionView(
                     )
                 }
             }
+            }
         }
     }
 }
@@ -244,14 +273,14 @@ private fun LanguageCard(
     onSelect: () -> Unit
 ) {
     val borderColor by animateColorAsState(
-        targetValue = if (isSelected) MaterialTheme.colorScheme.primary else Color.Transparent,
+        targetValue = if (isSelected) PrimaryEmerald else SurfaceStroke.copy(alpha = 0.75f),
         label = "borderColor"
     )
     val containerColor by animateColorAsState(
         targetValue = if (isSelected) {
-            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+            PrimaryEmerald.copy(alpha = 0.14f)
         } else {
-            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+            DarkSurface
         },
         label = "containerColor"
     )
@@ -259,7 +288,7 @@ private fun LanguageCard(
     Card(
         shape = RoundedCornerShape(18.dp),
         colors = CardDefaults.cardColors(containerColor = containerColor),
-        border = BorderStroke(if (isSelected) 2.dp else 1.dp, if (isSelected) borderColor else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+        border = BorderStroke(if (isSelected) 1.75.dp else 1.dp, borderColor),
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(18.dp))
@@ -328,7 +357,15 @@ private fun LoadingSplashView(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
+            .background(
+                Brush.verticalGradient(
+                    listOf(
+                        DarkBackground,
+                        PrimaryEmerald.copy(alpha = 0.08f),
+                        DarkBackground
+                    )
+                )
+            )
             .statusBarsPadding()
             .navigationBarsPadding()
             .testTag("startup_loading_screen"),
@@ -340,17 +377,25 @@ private fun LoadingSplashView(
             modifier = Modifier.padding(32.dp)
         ) {
             Surface(
-                shape = RoundedCornerShape(24.dp),
-                color = MaterialTheme.colorScheme.primaryContainer,
-                shadowElevation = 8.dp,
+                shape = RoundedCornerShape(26.dp),
+                color = DarkElevatedSurface,
+                border = BorderStroke(1.5.dp, PrimaryEmerald.copy(alpha = 0.45f)),
+                shadowElevation = 10.dp,
                 modifier = Modifier.size(96.dp)
             ) {
-                Box(contentAlignment = Alignment.Center) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier.background(
+                        Brush.radialGradient(
+                            listOf(PrimaryEmerald.copy(alpha = 0.25f), Color.Transparent)
+                        )
+                    )
+                ) {
                     Icon(
                         imageVector = Icons.Filled.DirectionsCar,
                         contentDescription = "Order Master Logo",
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(52.dp)
+                        tint = PrimaryEmerald,
+                        modifier = Modifier.size(50.dp)
                     )
                 }
             }

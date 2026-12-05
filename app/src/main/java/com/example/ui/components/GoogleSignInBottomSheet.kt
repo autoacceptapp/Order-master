@@ -68,7 +68,14 @@ import com.example.AppSettings
 import com.example.R
 import com.example.auth.AuthResult
 import com.example.auth.GoogleAuthManager
+import androidx.compose.foundation.BorderStroke
+import com.example.ui.theme.AmberBright
+import com.example.ui.theme.BlueAccent
+import com.example.ui.theme.DarkElevatedSurface
+import com.example.ui.theme.DarkSurface
+import com.example.ui.theme.IndigoAccent
 import com.example.ui.theme.PrimaryEmerald
+import com.example.ui.theme.SurfaceStroke
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -212,38 +219,43 @@ fun GoogleSignInBottomSheet(
             Spacer(modifier = Modifier.height(20.dp))
 
             // Benefits List
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = DarkElevatedSurface,
+                border = BorderStroke(1.dp, SurfaceStroke.copy(alpha = 0.75f)),
+                modifier = Modifier.fillMaxWidth()
             ) {
-                BenefitItem(
-                    icon = Icons.Default.CloudSync,
-                    iconTint = Color(0xFF3B82F6),
-                    title = "Cloud Backup for Rules",
-                    description = "Your fare, distance, and delay filters sync safely to the cloud."
-                )
-                BenefitItem(
-                    icon = Icons.Default.Shield,
-                    iconTint = PrimaryEmerald,
-                    title = "Sync Ride & Order History",
-                    description = "Never lose your accepted ride statistics across phone upgrades."
-                )
-                BenefitItem(
-                    icon = Icons.Default.Star,
-                    iconTint = Color(0xFFF59E0B),
-                    title = "Verified Captain Status",
-                    description = "Claim your driver badge, referral perks, and performance records."
-                )
-                BenefitItem(
-                    icon = Icons.Default.Lock,
-                    iconTint = Color(0xFF8B5CF6),
-                    title = "Secure & Passwordless",
-                    description = "Powered by Google Credential Manager with zero passwords to remember."
-                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    BenefitItem(
+                        icon = Icons.Default.CloudSync,
+                        iconTint = BlueAccent,
+                        title = "Cloud Backup for Rules",
+                        description = "Your fare, distance, and delay filters sync safely to the cloud."
+                    )
+                    BenefitItem(
+                        icon = Icons.Default.Shield,
+                        iconTint = PrimaryEmerald,
+                        title = "Sync Ride & Order History",
+                        description = "Never lose your accepted ride statistics across phone upgrades."
+                    )
+                    BenefitItem(
+                        icon = Icons.Default.Star,
+                        iconTint = AmberBright,
+                        title = "Verified Captain Status",
+                        description = "Claim your driver badge, referral perks, and performance records."
+                    )
+                    BenefitItem(
+                        icon = Icons.Default.Lock,
+                        iconTint = IndigoAccent,
+                        title = "Secure & Passwordless",
+                        description = "Powered by Google Credential Manager with zero passwords to remember."
+                    )
+                }
             }
 
             // Error notice if sign-in failed

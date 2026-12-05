@@ -101,6 +101,7 @@ import com.example.R
 import com.example.RewardedAdManager
 import com.example.auth.GoogleAuthManager
 import com.example.ui.theme.AmberAccent
+import com.example.ui.theme.AmberBright
 import com.example.ui.theme.PrimaryEmerald
 
 /**
@@ -715,7 +716,7 @@ private fun WalletHeaderCard(
                         Icon(
                             imageVector = Icons.Default.CardGiftcard,
                             contentDescription = null,
-                            tint = Color(0xFFB45309),
+                            tint = AmberBright,
                             modifier = Modifier.size(16.dp)
                         )
                         Spacer(modifier = Modifier.width(6.dp))
@@ -723,7 +724,7 @@ private fun WalletHeaderCard(
                             text = "Refer & Ads Se",
                             style = MaterialTheme.typography.labelSmall.copy(
                                 fontWeight = FontWeight.Bold,
-                                color = Color(0xFFB45309)
+                                color = AmberBright
                             )
                         )
                     }
@@ -1105,7 +1106,7 @@ private fun PassCard(
                             style = MaterialTheme.typography.labelSmall.copy(
                                 fontWeight = FontWeight.Bold,
                                 color = when {
-                                    isWeekly -> Color(0xFFB45309)
+                                    isWeekly -> AmberBright
                                     isMonthly -> PrimaryEmerald
                                     else -> MaterialTheme.colorScheme.onSurfaceVariant
                                 }
@@ -1571,7 +1572,7 @@ fun EarnFreePointsCard(
                         "Chhota video ad dekh kar turant +5 Points paayein"
                     },
                     style = MaterialTheme.typography.bodySmall,
-                    color = if (hasFailure) Color(0xFFB45309) else MaterialTheme.colorScheme.onSurfaceVariant
+                    color = if (hasFailure) AmberBright else MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
 

@@ -112,7 +112,15 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import com.example.ui.components.FareFilterCard
 import com.example.ui.components.AppTutorialGuideDialog
 import com.example.ui.components.AppGuideBannerCard
+import com.example.ui.theme.AmberBright
+import com.example.ui.theme.BlueAccent
+import com.example.ui.theme.CardGlassSurface
+import com.example.ui.theme.DarkElevatedSurface
+import com.example.ui.theme.DarkSurface
+import com.example.ui.theme.ErrorLight
 import com.example.ui.theme.PrimaryEmerald
+import com.example.ui.theme.SuccessBright
+import com.example.ui.theme.SurfaceStroke
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -419,17 +427,16 @@ fun FilterSettingsScreen(
             // Operating Mode Status Banner
             item {
                 Surface(
-                    shape = RoundedCornerShape(16.dp),
+                    shape = RoundedCornerShape(18.dp),
                     color = if (isProMode) {
-                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)
+                        PrimaryEmerald.copy(alpha = 0.12f)
                     } else {
-                        MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.45f)
+                        BlueAccent.copy(alpha = 0.10f)
                     },
-                    border = CardDefaults.outlinedCardBorder().copy(
-                        brush = androidx.compose.ui.graphics.SolidColor(
-                            if (isProMode) MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)
-                            else MaterialTheme.colorScheme.tertiary.copy(alpha = 0.4f)
-                        )
+                    border = BorderStroke(
+                        1.dp,
+                        if (isProMode) PrimaryEmerald.copy(alpha = 0.45f)
+                        else BlueAccent.copy(alpha = 0.4f)
                     ),
                     modifier = Modifier.fillMaxWidth().testTag("operating_mode_banner")
                 ) {
@@ -1256,17 +1263,16 @@ fun FilterSettingsScreen(
                     shape = RoundedCornerShape(20.dp),
                     colors = CardDefaults.cardColors(
                         containerColor = if (settingsState.isAutoClickEnabled && autoClickSwitchEnabled)
-                            MaterialTheme.colorScheme.surface
+                            DarkSurface
                         else
-                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
+                            CardGlassSurface.copy(alpha = 0.72f)
                     ),
-                    border = CardDefaults.outlinedCardBorder().copy(
-                        brush = androidx.compose.ui.graphics.SolidColor(
-                            if (settingsState.isAutoClickEnabled && autoClickSwitchEnabled)
-                                MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
-                            else
-                                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)
-                        )
+                    border = BorderStroke(
+                        1.dp,
+                        if (settingsState.isAutoClickEnabled && autoClickSwitchEnabled)
+                            PrimaryEmerald.copy(alpha = 0.5f)
+                        else
+                            SurfaceStroke.copy(alpha = 0.65f)
                     )
                 ) {
                     Column(
@@ -1447,9 +1453,9 @@ fun FilterSettingsScreen(
                                 },
                                 style = MaterialTheme.typography.labelSmall.copy(
                                     color = if (settingsState.isAutoClickEnabled && autoClickSwitchEnabled)
-                                        MaterialTheme.colorScheme.primary
+                                        SuccessBright
                                     else
-                                        MaterialTheme.colorScheme.error,
+                                        ErrorLight,
                                     fontWeight = FontWeight.Bold
                                 ),
                                 modifier = Modifier.weight(1f)
@@ -1482,7 +1488,8 @@ fun FilterSettingsScreen(
                         // Last Accepted Ride Price indicator
                         Surface(
                             shape = RoundedCornerShape(12.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                            color = DarkElevatedSurface,
+                            border = BorderStroke(1.dp, SurfaceStroke.copy(alpha = 0.7f)),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Row(
@@ -1499,11 +1506,10 @@ fun FilterSettingsScreen(
                                     )
                                 )
                                 Text(
-                                    text = if (settingsState.lastAcceptedFare != null && settingsState.lastAcceptedFare!! > 0) {
-                                        "₹${settingsState.lastAcceptedFare!!.toInt()}"
-                                    } else {
-                                        "--"
-                                    },
+                                    text = settingsState.lastAcceptedFare
+                                        ?.takeIf { it > 0 }
+                                        ?.let { "₹${it.toInt()}" }
+                                        ?: "--",
                                     style = MaterialTheme.typography.titleMedium.copy(
                                         fontWeight = FontWeight.ExtraBold,
                                         color = MaterialTheme.colorScheme.primary
@@ -1601,17 +1607,16 @@ private fun FilterCard(
         shape = RoundedCornerShape(20.dp),
         colors = CardDefaults.cardColors(
             containerColor = if (isEnabled && effectivelyUnlocked)
-                MaterialTheme.colorScheme.surface
+                DarkSurface
             else
-                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+                CardGlassSurface.copy(alpha = 0.72f)
         ),
-        border = CardDefaults.outlinedCardBorder().copy(
-            brush = androidx.compose.ui.graphics.SolidColor(
-                if (isEnabled && effectivelyUnlocked)
-                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
-                else
-                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.2f)
-            )
+        border = BorderStroke(
+            1.dp,
+            if (isEnabled && effectivelyUnlocked)
+                PrimaryEmerald.copy(alpha = 0.45f)
+            else
+                SurfaceStroke.copy(alpha = 0.65f)
         )
     ) {
         Column(
@@ -1904,10 +1909,10 @@ private fun SmartModesStickyBar(
 ) {
     Surface(
         shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surface,
-        tonalElevation = 4.dp,
-        shadowElevation = 2.dp,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+        color = DarkElevatedSurface,
+        tonalElevation = 0.dp,
+        shadowElevation = 4.dp,
+        border = BorderStroke(1.dp, SurfaceStroke),
         modifier = modifier.testTag("smart_modes_sticky_bar")
     ) {
         Column(
@@ -2046,10 +2051,10 @@ private fun SmartModeChip(
 ) {
     Surface(
         shape = RoundedCornerShape(12.dp),
-        color = if (isSelected) selectedColor.copy(alpha = 0.18f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+        color = if (isSelected) selectedColor.copy(alpha = 0.18f) else DarkSurface,
         border = BorderStroke(
             width = if (isSelected) 1.5.dp else 1.dp,
-            color = if (isSelected) selectedColor else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+            color = if (isSelected) selectedColor else SurfaceStroke.copy(alpha = 0.8f)
         ),
         modifier = modifier
             .heightIn(min = 48.dp)
@@ -2096,9 +2101,9 @@ private fun PlainLanguageSummaryCard(
     Card(
         shape = RoundedCornerShape(18.dp),
         colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.42f)
+            containerColor = CardGlassSurface
         ),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)),
+        border = BorderStroke(1.dp, PrimaryEmerald.copy(alpha = 0.45f)),
         modifier = Modifier
             .fillMaxWidth()
             .testTag("plain_language_summary_card")

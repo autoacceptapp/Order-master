@@ -107,6 +107,7 @@ import com.example.support.SupportTicketItem
 import com.example.support.SupportViewModel
 import com.example.support.UtrDiagnosticSummary
 import com.example.ui.theme.AmberAccent
+import com.example.ui.theme.AmberBright
 import com.example.ui.theme.PrimaryEmerald
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -516,13 +517,14 @@ fun HelpSupportScreen(
                 }
             }
         } else if (!uiState.ticketsError.isNullOrBlank()) {
+            val ticketsErrorMessage = uiState.ticketsError.orEmpty()
             item {
                 OutlinedCard(
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
-                        text = uiState.ticketsError!!,
+                        text = ticketsErrorMessage,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.error,
                         modifier = Modifier.padding(14.dp)
@@ -967,7 +969,7 @@ private fun PaymentDiagnosticBox(
                         color = when (summary.status) {
                             "APPROVED", "VERIFIED" -> PrimaryEmerald
                             "REJECTED", "ERROR" -> MaterialTheme.colorScheme.error
-                            else -> Color(0xFFB45309)
+                            else -> AmberBright
                         },
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                     )

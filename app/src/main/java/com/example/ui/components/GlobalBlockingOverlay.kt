@@ -58,6 +58,7 @@ import android.content.Context
 import android.widget.Toast
 import com.example.GlobalAdminManager
 import com.example.LicenseManager
+import com.example.ui.theme.ErrorLight
 import com.google.firebase.auth.FirebaseAuth
 
 /**
@@ -159,7 +160,7 @@ private fun ServiceOfflineContent() {
                     text = "SERVICE TEMPORARILY OFFLINE",
                     style = MaterialTheme.typography.labelMedium.copy(
                         fontWeight = FontWeight.Bold,
-                        color = Color(0xFFDC2626)
+                        color = ErrorLight
                     ),
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                 )
@@ -268,7 +269,7 @@ private fun UserBannedContent(
                     text = "ACCOUNT SUSPENDED",
                     style = MaterialTheme.typography.labelMedium.copy(
                         fontWeight = FontWeight.Bold,
-                        color = Color(0xFFB91C1C)
+                        color = ErrorLight
                     ),
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                 )

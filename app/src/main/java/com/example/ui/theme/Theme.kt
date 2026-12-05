@@ -10,10 +10,30 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.R
+
+val OutfitFontFamily = FontFamily(
+    Font(R.font.outfit, FontWeight.Normal),
+    Font(R.font.outfit, FontWeight.Medium),
+    Font(R.font.outfit, FontWeight.SemiBold),
+    Font(R.font.outfit, FontWeight.Bold),
+    Font(R.font.outfit, FontWeight.ExtraBold),
+    Font(R.font.outfit, FontWeight.Black)
+)
+
+val PlusJakartaSansFontFamily = FontFamily(
+    Font(R.font.plus_jakarta_sans, FontWeight.Normal),
+    Font(R.font.plus_jakarta_sans, FontWeight.Medium),
+    Font(R.font.plus_jakarta_sans, FontWeight.SemiBold),
+    Font(R.font.plus_jakarta_sans, FontWeight.Bold),
+    Font(R.font.plus_jakarta_sans, FontWeight.ExtraBold)
+)
 
 private val DarkColorScheme = darkColorScheme(
     primary = PrimaryEmerald,
@@ -34,8 +54,13 @@ private val DarkColorScheme = darkColorScheme(
     onSurface = TextPrimary,
     surfaceVariant = DarkSurfaceVariant,
     onSurfaceVariant = TextSecondary,
+    surfaceContainerLowest = DarkBackground,
+    surfaceContainerLow = DarkSurface,
+    surfaceContainer = CardGlassSurface,
+    surfaceContainerHigh = DarkElevatedSurface,
+    surfaceContainerHighest = DarkSurfaceVariant,
     outline = SurfaceStroke,
-    outlineVariant = SurfaceStroke.copy(alpha = 0.65f),
+    outlineVariant = SurfaceStroke.copy(alpha = 0.7f),
     error = ErrorRed,
     onError = Color.White,
     errorContainer = ErrorContainer,
@@ -51,52 +76,99 @@ val CaptainShapes = Shapes(
 )
 
 val CaptainTypography = Typography(
-    headlineSmall = TextStyle(
+    displayLarge = TextStyle(
+        fontFamily = OutfitFontFamily,
+        fontSize = 36.sp,
+        lineHeight = 42.sp,
+        fontWeight = FontWeight.Black,
+        letterSpacing = (-0.8).sp
+    ),
+    displayMedium = TextStyle(
+        fontFamily = OutfitFontFamily,
+        fontSize = 30.sp,
+        lineHeight = 36.sp,
+        fontWeight = FontWeight.ExtraBold,
+        letterSpacing = (-0.6).sp
+    ),
+    displaySmall = TextStyle(
+        fontFamily = OutfitFontFamily,
+        fontSize = 26.sp,
+        lineHeight = 32.sp,
+        fontWeight = FontWeight.ExtraBold,
+        letterSpacing = (-0.4).sp
+    ),
+    headlineLarge = TextStyle(
+        fontFamily = OutfitFontFamily,
+        fontSize = 24.sp,
+        lineHeight = 30.sp,
+        fontWeight = FontWeight.ExtraBold,
+        letterSpacing = (-0.4).sp
+    ),
+    headlineMedium = TextStyle(
+        fontFamily = OutfitFontFamily,
         fontSize = 22.sp,
         lineHeight = 28.sp,
-        fontWeight = FontWeight.ExtraBold
+        fontWeight = FontWeight.ExtraBold,
+        letterSpacing = (-0.3).sp
     ),
-    titleLarge = TextStyle(
+    headlineSmall = TextStyle(
+        fontFamily = OutfitFontFamily,
         fontSize = 20.sp,
         lineHeight = 26.sp,
-        fontWeight = FontWeight.Bold
+        fontWeight = FontWeight.ExtraBold,
+        letterSpacing = (-0.2).sp
+    ),
+    titleLarge = TextStyle(
+        fontFamily = OutfitFontFamily,
+        fontSize = 19.sp,
+        lineHeight = 25.sp,
+        fontWeight = FontWeight.Bold,
+        letterSpacing = (-0.2).sp
     ),
     titleMedium = TextStyle(
-        fontSize = 17.sp,
-        lineHeight = 23.sp,
+        fontFamily = OutfitFontFamily,
+        fontSize = 16.5.sp,
+        lineHeight = 22.sp,
         fontWeight = FontWeight.Bold
     ),
     titleSmall = TextStyle(
+        fontFamily = OutfitFontFamily,
         fontSize = 14.5.sp,
         lineHeight = 20.sp,
         fontWeight = FontWeight.SemiBold
     ),
     bodyLarge = TextStyle(
-        fontSize = 16.sp,
+        fontFamily = PlusJakartaSansFontFamily,
+        fontSize = 15.5.sp,
         lineHeight = 22.sp,
         fontWeight = FontWeight.Normal
     ),
     bodyMedium = TextStyle(
-        fontSize = 14.5.sp,
+        fontFamily = PlusJakartaSansFontFamily,
+        fontSize = 14.sp,
         lineHeight = 20.sp,
         fontWeight = FontWeight.Normal
     ),
     bodySmall = TextStyle(
-        fontSize = 13.sp,
+        fontFamily = PlusJakartaSansFontFamily,
+        fontSize = 12.5.sp,
         lineHeight = 18.sp,
         fontWeight = FontWeight.Normal
     ),
     labelLarge = TextStyle(
+        fontFamily = PlusJakartaSansFontFamily,
         fontSize = 14.sp,
         lineHeight = 18.sp,
         fontWeight = FontWeight.Bold
     ),
     labelMedium = TextStyle(
-        fontSize = 12.5.sp,
+        fontFamily = PlusJakartaSansFontFamily,
+        fontSize = 12.sp,
         lineHeight = 16.sp,
         fontWeight = FontWeight.SemiBold
     ),
     labelSmall = TextStyle(
+        fontFamily = PlusJakartaSansFontFamily,
         fontSize = 11.sp,
         lineHeight = 14.sp,
         fontWeight = FontWeight.Medium

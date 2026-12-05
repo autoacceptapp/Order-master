@@ -133,6 +133,7 @@ import com.example.PassManager
 import com.example.PassTier
 import com.example.data.PaymentVerificationState
 import com.example.ui.theme.AmberAccent
+import com.example.ui.theme.AmberBright
 import com.example.ui.theme.PrimaryEmerald
 
 /**
@@ -1008,7 +1009,7 @@ private fun UtrInputCard(
                 supportingText = {
                     val (helperText, helperColor) = when {
                         utrInputNotice == PaymentVerificationViewModel.UtrInputNotice.NO_UTR_FOUND_IN_SMS ->
-                            "⚠ Pasted SMS me 12-digit UTR nahi mila — sirf 12-digit UPI Ref / UTR number daalein" to Color(0xFFB45309)
+                            "⚠ Pasted SMS me 12-digit UTR nahi mila — sirf 12-digit UPI Ref / UTR number daalein" to AmberBright
                         utrInputNotice == PaymentVerificationViewModel.UtrInputNotice.EXTRACTED_FROM_SMS && isUtrValid ->
                             "✓ Bank SMS se 12-digit UTR auto-extract ho gaya! Ab Verify dabayein" to PrimaryEmerald
                         isUtrValid ->
@@ -1204,7 +1205,7 @@ private fun PendingVerificationBanner(
                                 fontFamily = FontFamily.Monospace,
                                 fontWeight = FontWeight.Bold
                             ),
-                            color = Color(0xFFB45309)
+                            color = AmberBright
                         )
                         Text(
                             text = formattedTimer,
@@ -1212,7 +1213,7 @@ private fun PendingVerificationBanner(
                                 fontFamily = FontFamily.Monospace,
                                 fontWeight = FontWeight.Bold
                             ),
-                            color = if (isExtendedWait) PrimaryEmerald else Color(0xFFB45309),
+                            color = if (isExtendedWait) PrimaryEmerald else AmberBright,
                             modifier = Modifier.testTag("pending_timer_label")
                         )
                     }
@@ -1305,7 +1306,7 @@ private fun PendingVerificationBanner(
 
                 TextButton(
                     onClick = onCancel,
-                    colors = ButtonDefaults.textButtonColors(contentColor = Color(0xFFB45309)),
+                    colors = ButtonDefaults.textButtonColors(contentColor = AmberBright),
                     modifier = Modifier.heightIn(min = 48.dp)
                 ) {
                     Text(

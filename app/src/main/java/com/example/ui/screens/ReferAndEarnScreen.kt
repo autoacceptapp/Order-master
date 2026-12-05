@@ -168,23 +168,26 @@ fun ReferAndEarnScreen(
                     isLoggedIn = userAuthState.isLoggedIn,
                     copiedRecently = copiedRecently,
                     onCopyCode = {
-                        if (!referralCode.isNullOrBlank()) {
-                            copyReferralCode(context, referralCode!!)
+                        val code = referralCode
+                        if (!code.isNullOrBlank()) {
+                            copyReferralCode(context, code)
                             copiedRecently = true
                         } else if (!userAuthState.isLoggedIn) {
                             showSignInSheet = true
                         }
                     },
                     onShareGeneral = {
-                        if (!referralCode.isNullOrBlank()) {
-                            shareGeneral(context, referralCode!!, appConfig.dynamicAppDownloadUrl)
+                        val code = referralCode
+                        if (!code.isNullOrBlank()) {
+                            shareGeneral(context, code, appConfig.dynamicAppDownloadUrl)
                         } else if (!userAuthState.isLoggedIn) {
                             showSignInSheet = true
                         }
                     },
                     onShareWhatsApp = {
-                        if (!referralCode.isNullOrBlank()) {
-                            shareOnWhatsApp(context, referralCode!!, appConfig.dynamicAppDownloadUrl)
+                        val code = referralCode
+                        if (!code.isNullOrBlank()) {
+                            shareOnWhatsApp(context, code, appConfig.dynamicAppDownloadUrl)
                         } else if (!userAuthState.isLoggedIn) {
                             showSignInSheet = true
                         }

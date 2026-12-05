@@ -36,5 +36,12 @@ val TextSecondary = Color(0xFF94A3B8)
 val TextMuted = Color(0xFF64748B)
 
 val ErrorRed = Color(0xFFEF4444)
+val ErrorLight = Color(0xFFF87171)
 val ErrorContainer = Color(0xFF7F1D1D)
 val OnErrorContainer = Color(0xFFFECACA)
+
+// High-contrast semantic accents for dark surfaces
+val SuccessBright = Color(0xFF34D399)
+val AmberBright = Color(0xFFFBBF24)
+val IndigoAccent = Color(0xFFA78BFA)
+val CardGlassSurface = Color(0xFF131C2E)

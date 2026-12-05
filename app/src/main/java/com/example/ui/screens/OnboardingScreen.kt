@@ -57,9 +57,17 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import com.example.AppSettings
 import com.example.TTSManager
 import com.example.ui.components.AppTutorialGuideDialog
+import com.example.ui.theme.DarkBackground
+import com.example.ui.theme.DarkElevatedSurface
+import com.example.ui.theme.DarkSurface
+import com.example.ui.theme.PrimaryEmerald
+import com.example.ui.theme.SurfaceStroke
 import java.util.Locale
 
 private data class OnboardingLanguageOption(
@@ -143,6 +151,15 @@ fun OnboardingScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        listOf(
+                            PrimaryEmerald.copy(alpha = 0.09f),
+                            DarkBackground,
+                            DarkBackground
+                        )
+                    )
+                )
                 .statusBarsPadding()
                 .navigationBarsPadding()
                 .padding(horizontal = 16.dp, vertical = 16.dp),
@@ -159,14 +176,22 @@ fun OnboardingScreen(
 
                 Surface(
                     shape = CircleShape,
-                    color = MaterialTheme.colorScheme.primaryContainer,
-                    modifier = Modifier.size(64.dp)
+                    color = DarkElevatedSurface,
+                    border = BorderStroke(1.5.dp, PrimaryEmerald.copy(alpha = 0.45f)),
+                    modifier = Modifier.size(68.dp)
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier.background(
+                            Brush.radialGradient(
+                                listOf(PrimaryEmerald.copy(alpha = 0.25f), Color.Transparent)
+                            )
+                        )
+                    ) {
                         Icon(
                             imageVector = Icons.Default.Translate,
                             contentDescription = "Choose Language",
-                            tint = MaterialTheme.colorScheme.primary,
+                            tint = PrimaryEmerald,
                             modifier = Modifier.size(32.dp)
                         )
                     }
@@ -217,8 +242,8 @@ fun OnboardingScreen(
                     ).forEach { stepPill ->
                         Surface(
                             shape = RoundedCornerShape(10.dp),
-                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            color = DarkElevatedSurface,
+                            border = BorderStroke(1.dp, SurfaceStroke.copy(alpha = 0.8f)),
                             modifier = Modifier.weight(1f)
                         ) {
                             Text(
@@ -286,17 +311,17 @@ fun OnboardingScreen(
                         val isSelected = selectedCode == option.code
                         val cardContainer by animateColorAsState(
                             targetValue = if (isSelected) {
-                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                                PrimaryEmerald.copy(alpha = 0.14f)
                             } else {
-                                MaterialTheme.colorScheme.surface
+                                DarkSurface
                             },
                             label = "lang_bg_${option.code}"
                         )
                         val borderColor by animateColorAsState(
                             targetValue = if (isSelected) {
-                                MaterialTheme.colorScheme.primary
+                                PrimaryEmerald
                             } else {
-                                MaterialTheme.colorScheme.outlineVariant
+                                SurfaceStroke.copy(alpha = 0.8f)
                             },
                             label = "lang_border_${option.code}"
                         )
@@ -402,6 +427,10 @@ fun OnboardingScreen(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                HorizontalDivider(
+                    thickness = 1.dp,
+                    color = SurfaceStroke.copy(alpha = 0.65f)
+                )
                 OutlinedButton(
                     onClick = {
                         AppSettings.setVoiceLanguage(context, selectedCode)

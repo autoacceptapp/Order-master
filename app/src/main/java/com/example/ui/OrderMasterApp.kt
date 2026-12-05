@@ -110,6 +110,13 @@ import com.example.ui.screens.ProfileScreen
 import com.example.ui.screens.ReferAndEarnScreen
 import com.example.ui.screens.SubscriptionScreen
 import com.example.ui.theme.AmberAccent
+import com.example.ui.theme.DarkBackground
+import com.example.ui.theme.DarkElevatedSurface
+import com.example.ui.theme.DarkSurface
+import com.example.ui.theme.IndigoAccent
+import com.example.ui.theme.PrimaryEmerald
+import com.example.ui.theme.SurfaceStroke
+import com.example.ui.theme.TextSecondary
 
 sealed class Screen(val route: String, val title: String) {
     data object Home : Screen("home", "Order Master")
@@ -146,7 +153,15 @@ fun OrderMasterApp(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(MaterialTheme.colorScheme.background)
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(
+                                DarkBackground,
+                                PrimaryEmerald.copy(alpha = 0.08f),
+                                DarkBackground
+                            )
+                        )
+                    )
                     .statusBarsPadding()
                     .navigationBarsPadding()
                     .testTag("startup_loading_screen"),
@@ -158,17 +173,28 @@ fun OrderMasterApp(
                     modifier = Modifier.padding(32.dp)
                 ) {
                     Surface(
-                        shape = RoundedCornerShape(24.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer,
-                        shadowElevation = 8.dp,
+                        shape = RoundedCornerShape(26.dp),
+                        color = DarkElevatedSurface,
+                        border = BorderStroke(1.5.dp, PrimaryEmerald.copy(alpha = 0.45f)),
+                        shadowElevation = 10.dp,
                         modifier = Modifier.size(96.dp)
                     ) {
-                        Box(contentAlignment = Alignment.Center) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier.background(
+                                Brush.radialGradient(
+                                    listOf(
+                                        PrimaryEmerald.copy(alpha = 0.25f),
+                                        Color.Transparent
+                                    )
+                                )
+                            )
+                        ) {
                             Icon(
                                 imageVector = Icons.Filled.DirectionsCar,
                                 contentDescription = "Order Master Logo",
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(52.dp)
+                                tint = PrimaryEmerald,
+                                modifier = Modifier.size(50.dp)
                             )
                         }
                     }
@@ -270,187 +296,204 @@ fun OrderMasterApp(
                 currentRoute != Screen.Settings.route &&
                 !currentRoute.startsWith(Screen.PaymentVerification.route)
             ) {
-                TopAppBar(
-                    colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor = MaterialTheme.colorScheme.surface,
-                        titleContentColor = MaterialTheme.colorScheme.onSurface
-                    ),
-                    navigationIcon = {
-                        if (!isMainTab) {
-                            IconButton(
-                                onClick = { navController.popBackStack() },
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .testTag("top_bar_back_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                                    contentDescription = "Navigate Back"
-                                )
-                            }
-                        } else {
-                            // Branding Icon
-                            Box(
-                                modifier = Modifier
-                                    .padding(start = 12.dp, end = 2.dp)
-                                    .size(32.dp)
-                                    .clip(RoundedCornerShape(9.dp))
-                                    .background(
-                                        Brush.linearGradient(
-                                            listOf(
-                                                MaterialTheme.colorScheme.primary,
-                                                MaterialTheme.colorScheme.tertiary
-                                            )
-                                        )
-                                    ),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.ElectricBolt,
-                                    contentDescription = "Order Master Brand",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-                        }
-                    },
-                    title = {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                text = when (currentRoute) {
-                                    Screen.Home.route -> "Order Master"
-                                    Screen.Filters.route -> "Saare Filters"
-                                    Screen.History.route -> "Ride History"
-                                    Screen.Profile.route -> "Meri Profile"
-                                    Screen.Settings.route -> "Settings & Permissions"
-                                    Screen.ReferAndEarn.route -> "Refer & Earn"
-                                    Screen.Subscription.route -> "Pass & Store"
-                                    Screen.PaymentVerification.route -> "UPI Payment Check"
-                                    Screen.HelpSupport.route -> "Help & Support"
-                                    else -> "Order Master"
-                                },
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis,
-                                style = MaterialTheme.typography.titleMedium.copy(
-                                    fontSize = 18.sp,
-                                    fontWeight = FontWeight.Black,
-                                    letterSpacing = (-0.3).sp
-                                )
-                            )
-                        }
-                    },
-                    actions = {
-                        // Clearly visible 'Help' pill button on all main tabs (48dp min touch height)
-                        if (isMainTab) {
-                            Surface(
-                                shape = RoundedCornerShape(20.dp),
-                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)),
-                                modifier = Modifier
-                                    .heightIn(min = 36.dp)
-                                    .padding(vertical = 4.dp)
-                                    .clip(RoundedCornerShape(20.dp))
-                                    .clickable {
-                                        if (currentRoute != Screen.HelpSupport.route) {
-                                            navController.navigate(Screen.HelpSupport.route) {
-                                                launchSingleTop = true
-                                            }
-                                        }
-                                    }
-                                    .testTag("top_bar_help_button")
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(DarkSurface)
+                ) {
+                    TopAppBar(
+                        colors = TopAppBarDefaults.topAppBarColors(
+                            containerColor = DarkSurface,
+                            titleContentColor = MaterialTheme.colorScheme.onSurface
+                        ),
+                        navigationIcon = {
+                            if (!isMainTab) {
+                                IconButton(
+                                    onClick = { navController.popBackStack() },
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .testTag("top_bar_back_button")
                                 ) {
                                     Icon(
-                                        imageVector = Icons.AutoMirrored.Outlined.HelpOutline,
-                                        contentDescription = "Help",
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Text(
-                                        text = "Help",
-                                        maxLines = 1,
-                                        softWrap = false,
-                                        overflow = TextOverflow.Ellipsis,
-                                        style = MaterialTheme.typography.labelMedium.copy(
-                                            fontWeight = FontWeight.Bold,
-                                            color = MaterialTheme.colorScheme.primary
-                                        )
+                                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                        contentDescription = "Navigate Back"
                                     )
                                 }
-                            }
-                        }
-
-                        // Primary Action: Pass & Store Button (48dp touch target)
-                        IconButton(
-                            onClick = {
-                                if (currentRoute != Screen.Subscription.route) {
-                                    navController.navigate(Screen.Subscription.route) {
-                                        launchSingleTop = true
+                            } else {
+                                // Sleek Brand Emblem
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.2f)),
+                                    modifier = Modifier
+                                        .padding(start = 12.dp, end = 4.dp)
+                                        .size(34.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .background(
+                                                Brush.linearGradient(
+                                                    listOf(
+                                                        MaterialTheme.colorScheme.primary,
+                                                        MaterialTheme.colorScheme.tertiary
+                                                    )
+                                                )
+                                            ),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.ElectricBolt,
+                                            contentDescription = "Order Master Brand",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(19.dp)
+                                        )
                                     }
                                 }
-                            },
-                            modifier = Modifier
-                                .size(48.dp)
-                                .testTag("top_bar_store_button")
-                        ) {
-                            Icon(
-                                imageVector = if (currentRoute == Screen.Subscription.route) Icons.Filled.CardGiftcard else Icons.Outlined.CardGiftcard,
-                                contentDescription = "Pass & Store",
-                                tint = if (currentRoute == Screen.Subscription.route)
-                                    AmberAccent
-                                else
-                                    MaterialTheme.colorScheme.primary
-                            )
-                        }
+                            }
+                        },
+                        title = {
+                            Column {
+                                Text(
+                                    text = when (currentRoute) {
+                                        Screen.Home.route -> "Order Master"
+                                        Screen.Filters.route -> "Saare Filters"
+                                        Screen.History.route -> "Ride History"
+                                        Screen.Profile.route -> "Meri Profile"
+                                        Screen.Settings.route -> "Settings & Permissions"
+                                        Screen.ReferAndEarn.route -> "Refer & Earn"
+                                        Screen.Subscription.route -> "Pass & Store"
+                                        Screen.PaymentVerification.route -> "UPI Payment Check"
+                                        Screen.HelpSupport.route -> "Help & Support"
+                                        else -> "Order Master"
+                                    },
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis,
+                                    style = MaterialTheme.typography.titleMedium.copy(
+                                        fontSize = 18.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        letterSpacing = (-0.3).sp
+                                    )
+                                )
+                            }
+                        },
+                        actions = {
+                            // Clearly visible 'Help' pill button on all main tabs (48dp touch wrapper)
+                            if (isMainTab) {
+                                Box(
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .clip(RoundedCornerShape(20.dp))
+                                        .clickable {
+                                            if (currentRoute != Screen.HelpSupport.route) {
+                                                navController.navigate(Screen.HelpSupport.route) {
+                                                    launchSingleTop = true
+                                                }
+                                            }
+                                        }
+                                        .padding(horizontal = 2.dp)
+                                        .testTag("top_bar_help_button"),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Surface(
+                                        shape = RoundedCornerShape(20.dp),
+                                        color = PrimaryEmerald.copy(alpha = 0.14f),
+                                        border = BorderStroke(1.dp, PrimaryEmerald.copy(alpha = 0.4f))
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.AutoMirrored.Outlined.HelpOutline,
+                                                contentDescription = "Help",
+                                                tint = PrimaryEmerald,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Text(
+                                                text = "Help",
+                                                maxLines = 1,
+                                                softWrap = false,
+                                                overflow = TextOverflow.Ellipsis,
+                                                style = MaterialTheme.typography.labelMedium.copy(
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = PrimaryEmerald
+                                                )
+                                            )
+                                        }
+                                    }
+                                }
+                            }
 
-                        // Consolidated Overflow Menu Button (keeps TopAppBar clean so title stays 1-line on 360dp phones)
-                        Box {
+                            // Primary Action: Pass & Store Button (48dp touch target)
                             IconButton(
-                                onClick = { showTopBarMenu = true },
+                                onClick = {
+                                    if (currentRoute != Screen.Subscription.route) {
+                                        navController.navigate(Screen.Subscription.route) {
+                                            launchSingleTop = true
+                                        }
+                                    }
+                                },
                                 modifier = Modifier
                                     .size(48.dp)
-                                    .testTag("top_bar_more_button")
+                                    .testTag("top_bar_store_button")
                             ) {
                                 Icon(
-                                    imageVector = Icons.Default.MoreVert,
-                                    contentDescription = "More Options",
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                    imageVector = if (currentRoute == Screen.Subscription.route) Icons.Filled.CardGiftcard else Icons.Outlined.CardGiftcard,
+                                    contentDescription = "Pass & Store",
+                                    tint = if (currentRoute == Screen.Subscription.route)
+                                        AmberAccent
+                                    else
+                                        MaterialTheme.colorScheme.primary
                                 )
                             }
 
-                            DropdownMenu(
-                                expanded = showTopBarMenu,
-                                onDismissRequest = { showTopBarMenu = false }
-                            ) {
-                                DropdownMenuItem(
-                                    text = {
-                                        Text(
-                                            text = if (isRemoveAdsActive) "Ads Hatayein (Active)" else "Ads Hatayein Pass",
-                                            fontWeight = FontWeight.SemiBold
-                                        )
-                                    },
-                                    leadingIcon = {
-                                        Icon(
-                                            imageVector = if (isRemoveAdsActive) Icons.Filled.WorkspacePremium else Icons.Outlined.WorkspacePremium,
-                                            contentDescription = null,
-                                            tint = if (isRemoveAdsActive) AmberAccent else Color(0xFF8B5CF6)
-                                        )
-                                    },
-                                    onClick = {
-                                        showTopBarMenu = false
-                                        navController.navigate("payment_verification?tier=remove_ads_pass") {
-                                            launchSingleTop = true
-                                        }
-                                    },
+                            // Consolidated Overflow Menu Button (keeps TopAppBar clean so title stays 1-line on 360dp phones)
+                            Box {
+                                IconButton(
+                                    onClick = { showTopBarMenu = true },
                                     modifier = Modifier
-                                        .heightIn(min = 48.dp)
-                                        .testTag("top_bar_remove_ads_button")
-                                )
+                                        .size(48.dp)
+                                        .testTag("top_bar_more_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.MoreVert,
+                                        contentDescription = "More Options",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+
+                                DropdownMenu(
+                                    expanded = showTopBarMenu,
+                                    onDismissRequest = { showTopBarMenu = false },
+                                    containerColor = DarkElevatedSurface,
+                                    shape = RoundedCornerShape(16.dp)
+                                ) {
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = if (isRemoveAdsActive) "Ads Hatayein (Active)" else "Ads Hatayein Pass",
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                        },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = if (isRemoveAdsActive) Icons.Filled.WorkspacePremium else Icons.Outlined.WorkspacePremium,
+                                                contentDescription = null,
+                                                tint = if (isRemoveAdsActive) AmberAccent else IndigoAccent
+                                            )
+                                        },
+                                        onClick = {
+                                            showTopBarMenu = false
+                                            navController.navigate("payment_verification?tier=remove_ads_pass") {
+                                                launchSingleTop = true
+                                            }
+                                        },
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("top_bar_remove_ads_button")
+                                    )
                                 DropdownMenuItem(
                                     text = { Text("Meri Profile") },
                                     leadingIcon = {
@@ -511,7 +554,7 @@ fun OrderMasterApp(
                                         .heightIn(min = 48.dp)
                                         .testTag("top_bar_guide_button")
                                 )
-                                HorizontalDivider()
+                                HorizontalDivider(color = SurfaceStroke.copy(alpha = 0.65f))
                                 DropdownMenuItem(
                                     text = { Text("Settings & Permissions") },
                                     leadingIcon = {
@@ -536,16 +579,32 @@ fun OrderMasterApp(
                             }
                         }
                     }
-                )
+                    )
+                    HorizontalDivider(
+                        thickness = 1.dp,
+                        color = SurfaceStroke.copy(alpha = 0.7f)
+                    )
+                }
             }
         },
         bottomBar = {
+            val navItemColors = NavigationBarItemDefaults.colors(
+                selectedIconColor = PrimaryEmerald,
+                selectedTextColor = PrimaryEmerald,
+                indicatorColor = PrimaryEmerald.copy(alpha = 0.16f),
+                unselectedIconColor = TextSecondary,
+                unselectedTextColor = TextSecondary
+            )
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.surface)
+                    .background(DarkSurface)
                     .navigationBarsPadding()
             ) {
+                HorizontalDivider(
+                    thickness = 1.dp,
+                    color = SurfaceStroke.copy(alpha = 0.7f)
+                )
                 if (shouldShowBannerAds && currentRoute != Screen.PaymentVerification.route) {
                     BannerAdView()
                 }
@@ -555,109 +614,112 @@ fun OrderMasterApp(
                     exit = fadeOut()
                 ) {
                     NavigationBar(
-                    containerColor = MaterialTheme.colorScheme.surface,
-                    tonalElevation = 6.dp,
-                    windowInsets = WindowInsets(0, 0, 0, 0),
-                    modifier = Modifier.testTag("bottom_nav_bar")
-                ) {
-                    // Tab 1: Home
-                    NavigationBarItem(
-                        selected = currentRoute == Screen.Home.route,
-                        onClick = {
-                            if (currentRoute != Screen.Home.route) {
-                                navController.navigate(Screen.Home.route) {
-                                    popUpTo(navController.graph.findStartDestination().id) {
-                                        saveState = true
+                        containerColor = DarkSurface,
+                        tonalElevation = 0.dp,
+                        windowInsets = WindowInsets(0, 0, 0, 0),
+                        modifier = Modifier.testTag("bottom_nav_bar")
+                    ) {
+                        // Tab 1: Home
+                        NavigationBarItem(
+                            selected = currentRoute == Screen.Home.route,
+                            onClick = {
+                                if (currentRoute != Screen.Home.route) {
+                                    navController.navigate(Screen.Home.route) {
+                                        popUpTo(navController.graph.findStartDestination().id) {
+                                            saveState = true
+                                        }
+                                        launchSingleTop = true
+                                        restoreState = true
                                     }
-                                    launchSingleTop = true
-                                    restoreState = true
                                 }
-                            }
-                        },
-                        icon = {
-                            Icon(
-                                imageVector = if (currentRoute == Screen.Home.route) Icons.Filled.Home else Icons.Outlined.Home,
-                                contentDescription = "Home"
-                            )
-                        },
-                        label = {
-                            Text(
-                                text = "Home",
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        },
-                        modifier = Modifier.testTag("nav_tab_home")
-                    )
+                            },
+                            colors = navItemColors,
+                            icon = {
+                                Icon(
+                                    imageVector = if (currentRoute == Screen.Home.route) Icons.Filled.Home else Icons.Outlined.Home,
+                                    contentDescription = "Home"
+                                )
+                            },
+                            label = {
+                                Text(
+                                    text = "Home",
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis,
+                                    fontWeight = if (currentRoute == Screen.Home.route) FontWeight.Bold else FontWeight.Medium
+                                )
+                            },
+                            modifier = Modifier.testTag("nav_tab_home")
+                        )
 
-                    // Tab 2: Filters
-                    NavigationBarItem(
-                        selected = currentRoute == Screen.Filters.route,
-                        onClick = {
-                            if (currentRoute != Screen.Filters.route) {
-                                navController.navigate(Screen.Filters.route) {
-                                    popUpTo(navController.graph.findStartDestination().id) {
-                                        saveState = true
+                        // Tab 2: Filters
+                        NavigationBarItem(
+                            selected = currentRoute == Screen.Filters.route,
+                            onClick = {
+                                if (currentRoute != Screen.Filters.route) {
+                                    navController.navigate(Screen.Filters.route) {
+                                        popUpTo(navController.graph.findStartDestination().id) {
+                                            saveState = true
+                                        }
+                                        launchSingleTop = true
+                                        restoreState = true
                                     }
-                                    launchSingleTop = true
-                                    restoreState = true
                                 }
-                            }
-                        },
-                        icon = {
-                            Icon(
-                                imageVector = if (currentRoute == Screen.Filters.route) Icons.Filled.Tune else Icons.Outlined.Tune,
-                                contentDescription = "Filters"
-                            )
-                        },
-                        label = {
-                            Text(
-                                text = "Filters",
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        },
-                        modifier = Modifier.testTag("nav_tab_filters")
-                    )
+                            },
+                            colors = navItemColors,
+                            icon = {
+                                Icon(
+                                    imageVector = if (currentRoute == Screen.Filters.route) Icons.Filled.Tune else Icons.Outlined.Tune,
+                                    contentDescription = "Filters"
+                                )
+                            },
+                            label = {
+                                Text(
+                                    text = "Filters",
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis,
+                                    fontWeight = if (currentRoute == Screen.Filters.route) FontWeight.Bold else FontWeight.Medium
+                                )
+                            },
+                            modifier = Modifier.testTag("nav_tab_filters")
+                        )
 
-                    // Tab 3: History
-                    NavigationBarItem(
-                        selected = currentRoute == Screen.History.route,
-                        onClick = {
-                            if (currentRoute != Screen.History.route) {
-                                navController.navigate(Screen.History.route) {
-                                    popUpTo(navController.graph.findStartDestination().id) {
-                                        saveState = true
+                        // Tab 3: History
+                        NavigationBarItem(
+                            selected = currentRoute == Screen.History.route,
+                            onClick = {
+                                if (currentRoute != Screen.History.route) {
+                                    navController.navigate(Screen.History.route) {
+                                        popUpTo(navController.graph.findStartDestination().id) {
+                                            saveState = true
+                                        }
+                                        launchSingleTop = true
+                                        restoreState = true
                                     }
-                                    launchSingleTop = true
-                                    restoreState = true
                                 }
-                            }
-                        },
-                        icon = {
-                            Icon(
-                                imageVector = if (currentRoute == Screen.History.route) Icons.AutoMirrored.Filled.ReceiptLong else Icons.AutoMirrored.Outlined.ReceiptLong,
-                                contentDescription = "History"
-                            )
-                        },
-                        label = {
-                            Text(
-                                text = "History",
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        },
-                        modifier = Modifier.testTag("nav_tab_history")
-                    )
+                            },
+                            colors = navItemColors,
+                            icon = {
+                                Icon(
+                                    imageVector = if (currentRoute == Screen.History.route) Icons.AutoMirrored.Filled.ReceiptLong else Icons.AutoMirrored.Outlined.ReceiptLong,
+                                    contentDescription = "History"
+                                )
+                            },
+                            label = {
+                                Text(
+                                    text = "History",
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis,
+                                    fontWeight = if (currentRoute == Screen.History.route) FontWeight.Bold else FontWeight.Medium
+                                )
+                            },
+                            modifier = Modifier.testTag("nav_tab_history")
+                        )
+                    }
                 }
             }
-        }
     }
     ) { innerPadding ->
         NavHost(

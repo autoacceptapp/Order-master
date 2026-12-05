@@ -327,7 +327,9 @@ class OrderMasterViewModel(application: Application) : AndroidViewModel(applicat
         // Voice announcement for all 5 fields (only when TTS Voice is unlocked & enabled)
         if (AppSettings.isVoiceAnnouncerEnabled(app)) {
             val announcement = if (evaluation.isAccepted) {
-                TTSManager.formatCleanVoiceAnnouncement(parsedOffer.targetOffer!!, state.voiceLanguage)
+                parsedOffer.targetOffer?.let {
+                    TTSManager.formatCleanVoiceAnnouncement(it, state.voiceLanguage)
+                } ?: "Ride Accepted: ₹${evaluation.offer.totalFare?.toInt() ?: 0}"
             } else {
                 "Ride Ignored: ${evaluation.decisionReason}"
             }

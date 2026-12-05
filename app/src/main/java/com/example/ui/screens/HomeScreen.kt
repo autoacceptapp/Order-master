@@ -112,7 +112,16 @@ import com.example.data.PaymentVerificationRepository
 import com.example.data.PaymentVerificationState
 import com.example.ui.OrderMasterViewModel
 import com.example.ui.theme.AmberAccent
+import com.example.ui.theme.AmberBright
+import com.example.ui.theme.BlueAccent
+import com.example.ui.theme.CardGlassSurface
+import com.example.ui.theme.DarkElevatedSurface
+import com.example.ui.theme.DarkSurface
+import com.example.ui.theme.ErrorLight
+import com.example.ui.theme.IndigoAccent
 import com.example.ui.theme.PrimaryEmerald
+import com.example.ui.theme.SuccessBright
+import com.example.ui.theme.SurfaceStroke
 import com.example.ui.components.AppTutorialGuideDialog
 import com.example.ui.components.AppGuideBannerCard
 import java.util.Locale
@@ -296,6 +305,8 @@ fun HomeScreen(
         // =========================================================================================
         // COMPONENT 0: 3-STEP GUIDED SETUP BANNER (ALWAYS CLEAR NEXT ACTION)
         // =========================================================================================
+        HomeSectionLabel(title = "AUTO RIDE CONTROL")
+
         GuidedSetupBanner(
             state = guidedSetupState,
             onFixNow = {
@@ -330,13 +341,13 @@ fun HomeScreen(
         ).count { it }
 
         Surface(
-            shape = RoundedCornerShape(14.dp),
-            color = MaterialTheme.colorScheme.surface,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
+            shape = RoundedCornerShape(16.dp),
+            color = DarkElevatedSurface,
+            border = BorderStroke(1.dp, SurfaceStroke.copy(alpha = 0.8f)),
             modifier = Modifier
                 .fillMaxWidth()
                 .defaultMinSize(minHeight = 48.dp)
-                .clip(RoundedCornerShape(14.dp))
+                .clip(RoundedCornerShape(16.dp))
                 .clickable { showAllPermissionsChecklist = !showAllPermissionsChecklist }
                 .testTag("home_permissions_expand_toggle")
         ) {
@@ -429,6 +440,8 @@ fun HomeScreen(
         // =========================================================================================
         // COMPONENT 1.5: GOOGLE ACCOUNT & CLOUD SYNC CARD
         // =========================================================================================
+        HomeSectionLabel(title = "ACCOUNT & PASS")
+
         GoogleAuthStatusCard(
             isLoggedIn = userAuthState.isLoggedIn,
             userName = userAuthState.userName,
@@ -456,6 +469,8 @@ fun HomeScreen(
         // =========================================================================================
         // COMPONENT 2: LIVE FEED / ACTIVE MONITOR SECTION
         // =========================================================================================
+        HomeSectionLabel(title = "LIVE MONITOR")
+
         LiveFeedSection(
             logs = logs,
             ttsStatus = ttsStatus,
@@ -481,9 +496,9 @@ private fun HomeHelpSupportCard(
             .testTag("home_help_support_card"),
         shape = RoundedCornerShape(18.dp),
         colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surface
+            containerColor = DarkSurface
         ),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f))
+        border = BorderStroke(1.dp, SurfaceStroke.copy(alpha = 0.8f))
     ) {
         Row(
             modifier = Modifier
@@ -548,24 +563,24 @@ private fun MasterToggleCard(
     onFixService: () -> Unit
 ) {
     val context = LocalContext.current
-    val activeColor = Color(0xFF10B981) // Emerald Green
-    val pausedColor = Color(0xFFF59E0B) // Amber
-    val disabledColor = Color(0xFFEF4444) // Coral Red
+    val activeColor = PrimaryEmerald
+    val pausedColor = AmberBright
+    val disabledColor = ErrorLight
 
     val cardBgColor by animateColorAsState(
         targetValue = when {
-            !isServiceRunningInSystem -> Color(0xFF2B181A)
-            isAutoAcceptEnabled -> Color(0xFF102A22)
-            else -> Color(0xFF2B2212)
+            !isServiceRunningInSystem -> Color(0xFF231318)
+            isAutoAcceptEnabled -> Color(0xFF0E251F)
+            else -> Color(0xFF241D11)
         },
         label = "cardBgColor"
     )
 
     val borderColor by animateColorAsState(
         targetValue = when {
-            !isServiceRunningInSystem -> disabledColor.copy(alpha = 0.55f)
-            isAutoAcceptEnabled -> activeColor.copy(alpha = 0.65f)
-            else -> pausedColor.copy(alpha = 0.55f)
+            !isServiceRunningInSystem -> disabledColor.copy(alpha = 0.6f)
+            isAutoAcceptEnabled -> activeColor.copy(alpha = 0.7f)
+            else -> pausedColor.copy(alpha = 0.6f)
         },
         label = "borderColor"
     )
@@ -581,16 +596,24 @@ private fun MasterToggleCard(
             .fillMaxWidth()
             .testTag("master_toggle_card"),
         shape = RoundedCornerShape(24.dp),
-        colors = CardDefaults.cardColors(containerColor = cardBgColor),
+        colors = CardDefaults.cardColors(containerColor = DarkSurface),
         border = CardDefaults.outlinedCardBorder().copy(
-            brush = Brush.horizontalGradient(listOf(borderColor, borderColor.copy(alpha = 0.3f))),
-            width = 2.dp
+            brush = Brush.horizontalGradient(listOf(borderColor, borderColor.copy(alpha = 0.25f))),
+            width = 1.75.dp
         ),
-        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+        elevation = CardDefaults.cardElevation(defaultElevation = 4.dp)
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .background(
+                    Brush.verticalGradient(
+                        listOf(
+                            cardBgColor,
+                            DarkSurface
+                        )
+                    )
+                )
                 .padding(18.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
@@ -1013,16 +1036,9 @@ private fun LiveFeedSection(
             .fillMaxWidth()
             .testTag("live_feed_section"),
         shape = RoundedCornerShape(24.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = CardDefaults.outlinedCardBorder().copy(
-            brush = Brush.verticalGradient(
-                listOf(
-                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
-                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.2f)
-                )
-            )
-        ),
-        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+        colors = CardDefaults.cardColors(containerColor = DarkSurface),
+        border = BorderStroke(1.dp, SurfaceStroke.copy(alpha = 0.8f)),
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
     ) {
         Column(
             modifier = Modifier
@@ -1253,15 +1269,16 @@ private fun LiveEventItem(log: ActivityLogEntry) {
     val isRejected = log.severity == LogSeverity.REJECTED
 
     val badgeColor = when {
-        isAccepted -> Color(0xFF10B981)
-        isRejected -> Color(0xFFEF4444)
-        log.severity == LogSeverity.WARNING -> Color(0xFFF59E0B)
+        isAccepted -> SuccessBright
+        isRejected -> ErrorLight
+        log.severity == LogSeverity.WARNING -> AmberBright
         else -> MaterialTheme.colorScheme.primary
     }
 
     Surface(
         shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+        color = CardGlassSurface,
+        border = BorderStroke(1.dp, SurfaceStroke.copy(alpha = 0.6f)),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(
@@ -1556,13 +1573,13 @@ private fun LicenseStatusHomeCard(
                 listOf(
                     when (currentAccess) {
                         is AccessStatus.PassActive -> PrimaryEmerald.copy(alpha = 0.6f)
-                        is AccessStatus.TrialActive -> Color(0xFF0284C7).copy(alpha = 0.6f)
+                        is AccessStatus.TrialActive -> BlueAccent.copy(alpha = 0.6f)
                         else -> AmberAccent.copy(alpha = 0.55f)
                     },
-                    AmberAccent.copy(alpha = 0.3f)
+                    SurfaceStroke.copy(alpha = 0.6f)
                 )
             ),
-            width = 1.5.dp
+            width = 1.25.dp
         ),
         elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
     ) {
@@ -1582,7 +1599,7 @@ private fun LicenseStatusHomeCard(
                     shape = CircleShape,
                     color = when (currentAccess) {
                         is AccessStatus.PassActive -> PrimaryEmerald.copy(alpha = 0.15f)
-                        is AccessStatus.TrialActive -> Color(0xFF0284C7).copy(alpha = 0.15f)
+                        is AccessStatus.TrialActive -> BlueAccent.copy(alpha = 0.15f)
                         else -> AmberAccent.copy(alpha = 0.18f)
                     },
                     modifier = Modifier.size(38.dp)
@@ -1598,8 +1615,8 @@ private fun LicenseStatusHomeCard(
                             contentDescription = null,
                             tint = when (currentAccess) {
                                 is AccessStatus.PassActive -> PrimaryEmerald
-                                is AccessStatus.TrialActive -> Color(0xFF0284C7)
-                                is AccessStatus.Expired -> AmberAccent
+                                is AccessStatus.TrialActive -> BlueAccent
+                                is AccessStatus.Expired -> AmberBright
                                 AccessStatus.Loading -> PrimaryEmerald
                             },
                             modifier = Modifier.size(20.dp)
@@ -1627,14 +1644,14 @@ private fun LicenseStatusHomeCard(
                             text = "• $pointsBalance Pts",
                             style = MaterialTheme.typography.labelSmall.copy(
                                 fontWeight = FontWeight.ExtraBold,
-                                color = AmberAccent
+                                color = AmberBright
                             )
                         )
                         if (isAdsRemoved) {
                             Spacer(modifier = Modifier.width(6.dp))
                             Surface(
                                 shape = RoundedCornerShape(4.dp),
-                                color = Color(0xFF8B5CF6).copy(alpha = 0.18f)
+                                color = IndigoAccent.copy(alpha = 0.18f)
                             ) {
                                 Text(
                                     text = "AD FREE",
@@ -1643,7 +1660,7 @@ private fun LicenseStatusHomeCard(
                                     style = MaterialTheme.typography.labelSmall.copy(
                                         fontWeight = FontWeight.ExtraBold,
                                         fontSize = 9.sp,
-                                        color = Color(0xFF8B5CF6)
+                                        color = IndigoAccent
                                     ),
                                     modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
                                 )
@@ -1743,7 +1760,7 @@ private fun FixSetupTopCard(
                         Icon(
                             imageVector = Icons.Default.Build,
                             contentDescription = "Setup fix needed",
-                            tint = Color(0xFFB45309),
+                            tint = AmberBright,
                             modifier = Modifier.size(20.dp)
                         )
                     }
@@ -1863,6 +1880,37 @@ private fun HomePendingVerificationCard(
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun HomeSectionLabel(
+    title: String,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(top = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .width(3.dp)
+                .height(12.dp)
+                .clip(RoundedCornerShape(2.dp))
+                .background(PrimaryEmerald)
+        )
+        Text(
+            text = title,
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontWeight = FontWeight.ExtraBold,
+                letterSpacing = 1.1.sp,
+                fontSize = 10.5.sp
+            ),
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
     }
 }
 

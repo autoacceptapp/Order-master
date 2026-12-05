@@ -83,10 +83,16 @@ import androidx.compose.material.icons.filled.Logout
 import androidx.compose.material.icons.filled.SupportAgent
 import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.launch
+import androidx.compose.foundation.BorderStroke
 import com.example.ui.OrderMasterViewModel
 import com.example.ui.components.AppVersionInfoCard
 import com.example.ui.theme.AmberAccent
+import com.example.ui.theme.AmberBright
+import com.example.ui.theme.BlueAccent
+import com.example.ui.theme.DarkSurface
+import com.example.ui.theme.IndigoAccent
 import com.example.ui.theme.PrimaryEmerald
+import com.example.ui.theme.SurfaceStroke
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -129,15 +135,15 @@ fun ProfileScreen(
     ) {
         // 1. Captain Header Profile Card
         item {
-            ElevatedCard(
+            Card(
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("captain_profile_header"),
                 shape = RoundedCornerShape(24.dp),
-                colors = CardDefaults.elevatedCardColors(
-                    containerColor = MaterialTheme.colorScheme.surface
+                colors = CardDefaults.cardColors(
+                    containerColor = DarkSurface
                 ),
-                elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+                border = BorderStroke(1.dp, PrimaryEmerald.copy(alpha = 0.38f))
             ) {
                 Box(
                     modifier = Modifier
@@ -145,7 +151,7 @@ fun ProfileScreen(
                         .background(
                             Brush.verticalGradient(
                                 listOf(
-                                    PrimaryEmerald.copy(alpha = 0.12f),
+                                    PrimaryEmerald.copy(alpha = 0.16f),
                                     Color.Transparent
                                 )
                             )
@@ -197,8 +203,8 @@ fun ProfileScreen(
                         Spacer(modifier = Modifier.height(12.dp))
 
                         Text(
-                            text = if (userAuthState.isLoggedIn && !userAuthState.userName.isNullOrBlank()) {
-                                userAuthState.userName!!
+                            text = if (userAuthState.isLoggedIn) {
+                                userAuthState.userName?.takeIf { it.isNotBlank() } ?: "Order Master Captain"
                             } else {
                                 "Order Master Captain"
                             },
@@ -210,9 +216,14 @@ fun ProfileScreen(
 
                         Spacer(modifier = Modifier.height(4.dp))
 
-                        if (userAuthState.isLoggedIn && !userAuthState.userEmail.isNullOrBlank()) {
+                        val verifiedEmail = if (userAuthState.isLoggedIn) {
+                            userAuthState.userEmail?.takeIf { it.isNotBlank() }
+                        } else {
+                            null
+                        }
+                        if (verifiedEmail != null) {
                             Text(
-                                text = userAuthState.userEmail!!,
+                                text = verifiedEmail,
                                 style = MaterialTheme.typography.bodySmall.copy(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -252,7 +263,7 @@ fun ProfileScreen(
                                     Icon(
                                         imageVector = if (isProOrTrial) Icons.Default.Verified else Icons.Default.Badge,
                                         contentDescription = null,
-                                        tint = if (isProOrTrial) PrimaryEmerald else Color(0xFFD97706),
+                                        tint = if (isProOrTrial) PrimaryEmerald else AmberBright,
                                         modifier = Modifier.size(12.dp)
                                     )
                                     Spacer(modifier = Modifier.width(3.dp))
@@ -260,7 +271,7 @@ fun ProfileScreen(
                                         text = if (isProOrTrial) "PRO" else "FREE",
                                         style = MaterialTheme.typography.labelMedium.copy(
                                             fontWeight = FontWeight.Bold,
-                                            color = if (isProOrTrial) PrimaryEmerald else Color(0xFFB45309)
+                                            color = if (isProOrTrial) PrimaryEmerald else AmberBright
                                         ),
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
@@ -300,15 +311,15 @@ fun ProfileScreen(
 
         // 1.5 Google Account & Sync Status Card
         item {
-            ElevatedCard(
+            Card(
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("profile_google_auth_card"),
                 shape = RoundedCornerShape(20.dp),
-                colors = CardDefaults.elevatedCardColors(
-                    containerColor = MaterialTheme.colorScheme.surface
+                colors = CardDefaults.cardColors(
+                    containerColor = DarkSurface
                 ),
-                elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+                border = BorderStroke(1.dp, SurfaceStroke.copy(alpha = 0.8f))
             ) {
                 Column(
                     modifier = Modifier
@@ -502,16 +513,16 @@ fun ProfileScreen(
 
         // 1.5. Captain Passes & Points Wallet Card
         item {
-            ElevatedCard(
+            Card(
                 onClick = onNavigateToSubscription,
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("profile_subscription_card"),
                 shape = RoundedCornerShape(20.dp),
-                colors = CardDefaults.elevatedCardColors(
-                    containerColor = MaterialTheme.colorScheme.surface
+                colors = CardDefaults.cardColors(
+                    containerColor = DarkSurface
                 ),
-                elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+                border = BorderStroke(1.dp, SurfaceStroke.copy(alpha = 0.8f))
             ) {
                 Row(
                     modifier = Modifier
@@ -530,8 +541,8 @@ fun ProfileScreen(
                             shape = CircleShape,
                             color = when (currentAccess) {
                                 is AccessStatus.PassActive -> PrimaryEmerald.copy(alpha = 0.15f)
-                                is AccessStatus.TrialActive -> Color(0xFF0284C7).copy(alpha = 0.15f)
-                                else -> MaterialTheme.colorScheme.error.copy(alpha = 0.15f)
+                                is AccessStatus.TrialActive -> BlueAccent.copy(alpha = 0.15f)
+                                else -> AmberAccent.copy(alpha = 0.15f)
                             },
                             modifier = Modifier.size(46.dp)
                         ) {
@@ -541,8 +552,8 @@ fun ProfileScreen(
                                     contentDescription = null,
                                     tint = when (currentAccess) {
                                         is AccessStatus.PassActive -> PrimaryEmerald
-                                        is AccessStatus.TrialActive -> Color(0xFF0284C7)
-                                        else -> AmberAccent
+                                        is AccessStatus.TrialActive -> BlueAccent
+                                        else -> AmberBright
                                     },
                                     modifier = Modifier.size(26.dp)
                                 )
@@ -568,7 +579,7 @@ fun ProfileScreen(
                                         text = "$pointsBalance Pts",
                                         style = MaterialTheme.typography.labelSmall.copy(
                                             fontWeight = FontWeight.Bold,
-                                            color = Color(0xFFB45309)
+                                            color = AmberBright
                                         ),
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
@@ -579,14 +590,14 @@ fun ProfileScreen(
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Surface(
                                         shape = RoundedCornerShape(6.dp),
-                                        color = Color(0xFF8B5CF6).copy(alpha = 0.18f)
+                                        color = IndigoAccent.copy(alpha = 0.18f)
                                     ) {
                                         Text(
                                             text = "AD FREE",
                                             style = MaterialTheme.typography.labelSmall.copy(
                                                 fontWeight = FontWeight.Bold,
                                                 fontSize = 10.sp,
-                                                color = Color(0xFF8B5CF6)
+                                                color = IndigoAccent
                                             ),
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
@@ -868,8 +879,9 @@ private fun StatTile(
 ) {
     Surface(
         modifier = modifier,
-        shape = RoundedCornerShape(14.dp),
-        color = color.copy(alpha = 0.1f)
+        shape = RoundedCornerShape(16.dp),
+        color = color.copy(alpha = 0.12f),
+        border = BorderStroke(1.dp, color.copy(alpha = 0.32f))
     ) {
         Column(
             modifier = Modifier.padding(12.dp),

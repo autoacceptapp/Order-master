@@ -79,7 +79,11 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.ui.theme.CardGlassSurface
+import com.example.ui.theme.DarkElevatedSurface
+import com.example.ui.theme.DarkSurface
 import com.example.ui.theme.PrimaryEmerald
+import com.example.ui.theme.SurfaceStroke
 import kotlin.math.roundToInt
 
 /**
@@ -189,22 +193,22 @@ fun FareFilterCard(
                 }
             )
             .alpha(if (effectivelyUnlocked) 1f else 0.85f),
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(20.dp),
         colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surface
+            containerColor = if (isEnabled && effectivelyUnlocked) DarkSurface else CardGlassSurface.copy(alpha = 0.72f)
         ),
         elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
         border = CardDefaults.outlinedCardBorder().copy(
             brush = Brush.linearGradient(
                 if (isEnabled && effectivelyUnlocked) {
                     listOf(
-                        accentColor.copy(alpha = 0.5f),
-                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
+                        accentColor.copy(alpha = 0.55f),
+                        SurfaceStroke.copy(alpha = 0.7f)
                     )
                 } else {
                     listOf(
-                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f),
-                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.15f)
+                        SurfaceStroke.copy(alpha = 0.55f),
+                        SurfaceStroke.copy(alpha = 0.25f)
                     )
                 }
             )

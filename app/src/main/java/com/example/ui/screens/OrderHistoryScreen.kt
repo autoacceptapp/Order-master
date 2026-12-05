@@ -82,8 +82,15 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.OrderEntity
 import com.example.ui.HistoryFilter
+import androidx.compose.foundation.BorderStroke
 import com.example.ui.OrderMasterViewModel
+import com.example.ui.theme.AmberBright
+import com.example.ui.theme.CardGlassSurface
+import com.example.ui.theme.DarkSurface
+import com.example.ui.theme.ErrorLight
 import com.example.ui.theme.PrimaryEmerald
+import com.example.ui.theme.SuccessBright
+import com.example.ui.theme.SurfaceStroke
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -330,8 +337,9 @@ fun OrderHistoryScreen(
         Card(
             shape = RoundedCornerShape(16.dp),
             colors = CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                containerColor = CardGlassSurface
             ),
+            border = BorderStroke(1.dp, AmberAccent.copy(alpha = 0.35f)),
             modifier = Modifier
                 .fillMaxWidth()
                 .testTag("history_reward_ad_card")
@@ -351,7 +359,7 @@ fun OrderHistoryScreen(
                     Icon(
                         imageVector = Icons.Default.CardGiftcard,
                         contentDescription = null,
-                        tint = AmberAccent,
+                        tint = AmberBright,
                         modifier = Modifier.size(22.dp)
                     )
                     Column {
@@ -364,7 +372,7 @@ fun OrderHistoryScreen(
                             Text(
                                 text = adErrorMessage ?: RewardedAdManager.NO_FILL_USER_MESSAGE,
                                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                                color = Color(0xFFB45309)
+                                color = AmberBright
                             )
                         }
                     }
@@ -466,8 +474,9 @@ private fun KamaiSummaryTile(
 ) {
     Surface(
         modifier = modifier,
-        shape = RoundedCornerShape(14.dp),
-        color = tint.copy(alpha = 0.12f)
+        shape = RoundedCornerShape(16.dp),
+        color = tint.copy(alpha = 0.12f),
+        border = BorderStroke(1.dp, tint.copy(alpha = 0.32f))
     ) {
         Column(
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
@@ -512,7 +521,7 @@ private fun OrderHistoryCard(
 ) {
     val context = LocalContext.current
     val isAccepted = order.isAccepted
-    val badgeBg = if (isAccepted) Color(0xFF10B981) else Color(0xFFEF4444)
+    val badgeBg = if (isAccepted) SuccessBright else ErrorLight
     var showDetailsDialog by remember { mutableStateOf(false) }
 
     // Parse landmark and full address components
@@ -568,12 +577,8 @@ private fun OrderHistoryCard(
             .testTag("order_card_${order.id}")
             .clickable { showDetailsDialog = true },
         shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = CardDefaults.outlinedCardBorder().copy(
-            brush = androidx.compose.ui.graphics.SolidColor(
-                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
-            )
-        )
+        colors = CardDefaults.cardColors(containerColor = DarkSurface),
+        border = BorderStroke(1.dp, SurfaceStroke.copy(alpha = 0.8f))
     ) {
         Column(
             modifier = Modifier
@@ -717,158 +722,161 @@ private fun OrderHistoryCard(
             }
 
             // Row 3: Structured Route (Pickup & Drop complete details)
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(
-                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
-                        RoundedCornerShape(12.dp)
-                    )
-                    .padding(10.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = CardGlassSurface,
+                border = BorderStroke(1.dp, SurfaceStroke.copy(alpha = 0.6f)),
+                modifier = Modifier.fillMaxWidth()
             ) {
-                // Pickup Section
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.Top,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .padding(top = 2.dp)
-                            .size(18.dp)
-                            .background(Color(0xFF10B981).copy(alpha = 0.2f), CircleShape),
-                        contentAlignment = Alignment.Center
+                    // Pickup Section
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.NearMe,
-                            contentDescription = "Pickup Location",
-                            tint = Color(0xFF10B981),
-                            modifier = Modifier.size(12.dp)
+                        Box(
+                            modifier = Modifier
+                                .padding(top = 2.dp)
+                                .size(18.dp)
+                                .background(PrimaryEmerald.copy(alpha = 0.2f), CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.NearMe,
+                                contentDescription = "Pickup Location",
+                                tint = SuccessBright,
+                                modifier = Modifier.size(12.dp)
+                            )
+                        }
+
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = pickupLandmark,
+                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                )
+                                order.pickupDistanceKm?.let { dist ->
+                                    Surface(
+                                        shape = RoundedCornerShape(4.dp),
+                                        color = PrimaryEmerald.copy(alpha = 0.16f)
+                                    ) {
+                                        Text(
+                                            text = "${String.format(Locale.US, "%.1f", dist)} km",
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                color = SuccessBright,
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 10.sp
+                                            ),
+                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                        )
+                                    }
+                                }
+                            }
+
+                            if (pickupAddress.isNotBlank()) {
+                                Text(
+                                    text = pickupAddress,
+                                    style = MaterialTheme.typography.bodySmall.copy(
+                                        fontSize = 11.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    ),
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+
+                    // Route connector line
+                    Row(modifier = Modifier.padding(start = 8.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .width(2.dp)
+                                .height(14.dp)
+                                .background(SurfaceStroke)
                         )
                     }
 
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    // Drop Section
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        Box(
+                            modifier = Modifier
+                                .padding(top = 2.dp)
+                                .size(18.dp)
+                                .background(ErrorLight.copy(alpha = 0.2f), CircleShape),
+                            contentAlignment = Alignment.Center
                         ) {
-                            Text(
-                                text = pickupLandmark,
-                                style = MaterialTheme.typography.bodyMedium.copy(
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
+                            Icon(
+                                imageVector = Icons.Default.PinDrop,
+                                contentDescription = "Drop Location",
+                                tint = ErrorLight,
+                                modifier = Modifier.size(12.dp)
                             )
-                            order.pickupDistanceKm?.let { dist ->
-                                Surface(
-                                    shape = RoundedCornerShape(4.dp),
-                                    color = Color(0xFF10B981).copy(alpha = 0.15f)
-                                ) {
-                                    Text(
-                                        text = "${String.format(Locale.US, "%.1f", dist)} km",
-                                        style = MaterialTheme.typography.labelSmall.copy(
-                                            color = Color(0xFF047857),
-                                            fontWeight = FontWeight.Bold,
-                                            fontSize = 10.sp
-                                        ),
-                                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                        }
+
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = dropLandmark,
+                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onSurface
                                     )
+                                )
+                                order.dropDistanceKm?.let { dist ->
+                                    Surface(
+                                        shape = RoundedCornerShape(4.dp),
+                                        color = ErrorLight.copy(alpha = 0.16f)
+                                    ) {
+                                        Text(
+                                            text = "${String.format(Locale.US, "%.1f", dist)} km",
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                color = ErrorLight,
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 10.sp
+                                            ),
+                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                        )
+                                    }
                                 }
                             }
-                        }
 
-                        if (pickupAddress.isNotBlank()) {
-                            Text(
-                                text = pickupAddress,
-                                style = MaterialTheme.typography.bodySmall.copy(
-                                    fontSize = 11.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                ),
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                }
-
-                // Dotted connector line
-                Row(modifier = Modifier.padding(start = 8.dp)) {
-                    Box(
-                        modifier = Modifier
-                            .width(2.dp)
-                            .height(14.dp)
-                            .background(MaterialTheme.colorScheme.outlineVariant)
-                    )
-                }
-
-                // Drop Section
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.Top,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .padding(top = 2.dp)
-                            .size(18.dp)
-                            .background(Color(0xFFEF4444).copy(alpha = 0.2f), CircleShape),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.PinDrop,
-                            contentDescription = "Drop Location",
-                            tint = Color(0xFFEF4444),
-                            modifier = Modifier.size(12.dp)
-                        )
-                    }
-
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Text(
-                                text = dropLandmark,
-                                style = MaterialTheme.typography.bodyMedium.copy(
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onSurface
+                            if (dropAddress.isNotBlank()) {
+                                Text(
+                                    text = dropAddress,
+                                    style = MaterialTheme.typography.bodySmall.copy(
+                                        fontSize = 11.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    ),
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
                                 )
-                            )
-                            order.dropDistanceKm?.let { dist ->
-                                Surface(
-                                    shape = RoundedCornerShape(4.dp),
-                                    color = Color(0xFFEF4444).copy(alpha = 0.15f)
-                                ) {
-                                    Text(
-                                        text = "${String.format(Locale.US, "%.1f", dist)} km",
-                                        style = MaterialTheme.typography.labelSmall.copy(
-                                            color = Color(0xFFB91C1C),
-                                            fontWeight = FontWeight.Bold,
-                                            fontSize = 10.sp
-                                        ),
-                                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
-                                    )
-                                }
                             }
-                        }
-
-                        if (dropAddress.isNotBlank()) {
-                            Text(
-                                text = dropAddress,
-                                style = MaterialTheme.typography.bodySmall.copy(
-                                    fontSize = 11.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                ),
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
-                            )
                         }
                     }
                 }
@@ -883,7 +891,7 @@ private fun OrderHistoryCard(
                 Text(
                     text = order.decisionReason,
                     style = MaterialTheme.typography.labelSmall.copy(
-                        color = if (isAccepted) Color(0xFF047857) else Color(0xFFB91C1C),
+                        color = if (isAccepted) SuccessBright else ErrorLight,
                         fontWeight = FontWeight.SemiBold,
                         fontSize = 11.sp
                     ),
@@ -975,7 +983,7 @@ private fun OrderHistoryCard(
                             text = "🟢 Grahak Tak (Pickup): ${order.pickupDistanceKm?.let { "$it km" } ?: "N/A"}",
                             style = MaterialTheme.typography.labelSmall.copy(
                                 fontWeight = FontWeight.Bold,
-                                color = Color(0xFF047857)
+                                color = SuccessBright
                             )
                         )
                         Text(
@@ -1005,7 +1013,7 @@ private fun OrderHistoryCard(
                             text = "🔴 Drop Jagah: ${order.dropDistanceKm?.let { "$it km" } ?: "N/A"}",
                             style = MaterialTheme.typography.labelSmall.copy(
                                 fontWeight = FontWeight.Bold,
-                                color = Color(0xFFB91C1C)
+                                color = ErrorLight
                             )
                         )
                         Text(
@@ -1025,7 +1033,7 @@ private fun OrderHistoryCard(
                         text = "Faisla: ${order.decisionReason}",
                         style = MaterialTheme.typography.bodySmall.copy(
                             fontWeight = FontWeight.Medium,
-                            color = if (isAccepted) Color(0xFF047857) else Color(0xFFB91C1C)
+                            color = if (isAccepted) SuccessBright else ErrorLight
                         )
                     )
                 }

@@ -984,12 +984,15 @@ class PaymentVerificationRepository(
         submittedAtMs: Long
     ) {
         val current = _verificationState.value
-        val activeUtr = when (current) {
-            is PaymentVerificationState.Pending -> current.utr
-            is PaymentVerificationState.PendingBackgroundReview -> current.utr
-            else -> null
+        val persistedUtrMatches = context != null && loadPersistedPendingUtr(context)?.utr == utr
+        val canTransition = when (current) {
+            is PaymentVerificationState.Pending -> current.utr == utr
+            is PaymentVerificationState.PendingBackgroundReview -> current.utr == utr
+            is PaymentVerificationState.Idle,
+            is PaymentVerificationState.Loading -> persistedUtrMatches
+            else -> false
         }
-        if (activeUtr != utr) return
+        if (!canTransition) return
 
         context?.let { ctx ->
             val userId = resolveUserId(ctx)

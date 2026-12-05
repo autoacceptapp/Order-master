@@ -38,6 +38,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
@@ -2260,10 +2261,11 @@ open class RapidoAccessibilityService : AccessibilityService() {
                     liveOffers.forEach { it.acceptButton?.let { btn -> recycleNode(btn) } }
                 }
 
-                if (liveAcceptButton != null) {
+                val targetAcceptButton = liveAcceptButton
+                if (targetAcceptButton != null) {
                     try {
                         clicked = tryAcceptUsingTargetNode(
-                            targetNode = liveAcceptButton!!,
+                            targetNode = targetAcceptButton,
                             liveCardBounds = liveCardBounds,
                             candidateWindows = candidateWindows,
                             targetPkg = targetPkg,
@@ -2273,7 +2275,7 @@ open class RapidoAccessibilityService : AccessibilityService() {
                             allowForegroundBring = true
                         )
                     } finally {
-                        recycleNode(liveAcceptButton)
+                        recycleNode(targetAcceptButton)
                     }
                 }
 
@@ -3022,47 +3024,52 @@ open class RapidoAccessibilityService : AccessibilityService() {
         }
 
         return try {
-            val gestureResult = suspendCancellableCoroutine { continuation ->
-                continuation.invokeOnCancellation {
-                    FloatingOverlayService.setTemporarilyUntouchable(false)
-                }
-                try {
-                    val clickPath = Path().apply {
-                        moveTo(tapX, tapY)
+            val gestureResult = withTimeoutOrNull(1500L) {
+                suspendCancellableCoroutine { continuation ->
+                    continuation.invokeOnCancellation {
+                        FloatingOverlayService.setTemporarilyUntouchable(false)
                     }
-                    val stroke = GestureDescription.StrokeDescription(clickPath, 0L, tapDurationMs)
-                    val gesture = GestureDescription.Builder().addStroke(stroke).build()
-
-                    val dispatched = dispatchGesture(gesture, object : AccessibilityService.GestureResultCallback() {
-                        override fun onCompleted(gestureDescription: GestureDescription?) {
-                            super.onCompleted(gestureDescription)
-                            Log.d(TAG, "dispatchTapAtCoordinates completed at ($tapX, $tapY) duration=${tapDurationMs}ms")
-                            if (continuation.isActive) {
-                                continuation.resume(true)
-                            }
+                    try {
+                        val clickPath = Path().apply {
+                            moveTo(tapX, tapY)
                         }
+                        val stroke = GestureDescription.StrokeDescription(clickPath, 0L, tapDurationMs)
+                        val gesture = GestureDescription.Builder().addStroke(stroke).build()
 
-                        override fun onCancelled(gestureDescription: GestureDescription?) {
-                            super.onCancelled(gestureDescription)
-                            Log.w(TAG, "dispatchTapAtCoordinates cancelled at ($x, $y)")
+                        val dispatched = dispatchGesture(gesture, object : AccessibilityService.GestureResultCallback() {
+                            override fun onCompleted(gestureDescription: GestureDescription?) {
+                                super.onCompleted(gestureDescription)
+                                Log.d(TAG, "dispatchTapAtCoordinates completed at ($tapX, $tapY) duration=${tapDurationMs}ms")
+                                if (continuation.isActive) {
+                                    continuation.resume(true)
+                                }
+                            }
+
+                            override fun onCancelled(gestureDescription: GestureDescription?) {
+                                super.onCancelled(gestureDescription)
+                                Log.w(TAG, "dispatchTapAtCoordinates cancelled at ($x, $y)")
+                                if (continuation.isActive) {
+                                    continuation.resume(false)
+                                }
+                            }
+                        }, null)
+
+                        if (!dispatched) {
+                            Log.w(TAG, "dispatchGesture returned false immediately at ($x, $y)")
                             if (continuation.isActive) {
                                 continuation.resume(false)
                             }
                         }
-                    }, null)
-
-                    if (!dispatched) {
-                        Log.w(TAG, "dispatchGesture returned false immediately at ($x, $y)")
+                    } catch (e: Exception) {
+                        Log.e(TAG, "Error in dispatchTapAtCoordinates", e)
                         if (continuation.isActive) {
                             continuation.resume(false)
                         }
                     }
-                } catch (e: Exception) {
-                    Log.e(TAG, "Error in dispatchTapAtCoordinates", e)
-                    if (continuation.isActive) {
-                        continuation.resume(false)
-                    }
                 }
+            } ?: run {
+                Log.w(TAG, "dispatchTapAtCoordinates timed out waiting for GestureResultCallback at ($tapX, $tapY)")
+                false
             }
             if (gestureResult && isOverlayActive) {
                 delay(100L)

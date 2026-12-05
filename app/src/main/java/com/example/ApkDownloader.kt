@@ -586,11 +586,12 @@ object ApkDownloader {
         val filter = IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE)
 
         try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                appContext.registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED)
-            } else {
-                appContext.registerReceiver(receiver, filter)
-            }
+            ContextCompat.registerReceiver(
+                appContext,
+                receiver,
+                filter,
+                ContextCompat.RECEIVER_EXPORTED
+            )
         } catch (e: Exception) {
             Log.w(TAG, "Failed to register download receiver", e)
         }
