@@ -100,9 +100,17 @@ import com.example.PassTier
 import com.example.R
 import com.example.RewardedAdManager
 import com.example.auth.GoogleAuthManager
+import androidx.compose.foundation.background
+import androidx.compose.ui.graphics.Brush
+import com.example.ui.components.CockpitSectionHeader
+import com.example.ui.components.CockpitStatusPill
 import com.example.ui.theme.AmberAccent
 import com.example.ui.theme.AmberBright
+import com.example.ui.theme.CardGlassSurface
+import com.example.ui.theme.DarkElevatedSurface
+import com.example.ui.theme.DarkSurface
 import com.example.ui.theme.PrimaryEmerald
+import com.example.ui.theme.SurfaceStroke
 
 /**
  * SubscriptionScreen - Captain Store, Pass Management & Smart Dynamic Buttons.
@@ -291,27 +299,15 @@ fun SubscriptionScreen(
 
             // 4. Section Title: Choose a Pass
             item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Column {
-                        Text(
-                            text = "AVAILABLE PASSES",
-                            style = MaterialTheme.typography.labelMedium.copy(
-                                fontWeight = FontWeight.Bold,
-                                letterSpacing = 1.sp
-                            ),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Text(
-                            text = if (isPaymentSystemActive) "Points se kholein ya seedha UPI se payment karein" else "Abhi payment maintenance ke liye band hai",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                CockpitSectionHeader(
+                    title = "AVAILABLE PASSES",
+                    trailing = {
+                        CockpitStatusPill(
+                            text = if (isPaymentSystemActive) "UPI + POINTS" else "MAINTENANCE",
+                            color = if (isPaymentSystemActive) PrimaryEmerald else MaterialTheme.colorScheme.error
                         )
                     }
-                }
+                )
             }
 
             // 4. Pass Cards (Daily, Weekly, Monthly, Remove Ads) with Smart Dynamic Buttons
@@ -339,16 +335,17 @@ fun SubscriptionScreen(
             // 5. Automated 12-Digit UTR Verification Card (Hidden when payment system is offline)
             if (isPaymentSystemActive) {
                 item {
-                    ElevatedCard(
+                    Card(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable { onNavigateToPaymentVerification(null) }
                             .testTag("verify_utr_entry_card"),
                         shape = RoundedCornerShape(18.dp),
-                        colors = CardDefaults.elevatedCardColors(
-                            containerColor = MaterialTheme.colorScheme.surface
+                        colors = CardDefaults.cardColors(
+                            containerColor = DarkSurface
                         ),
-                    elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+                        border = BorderStroke(1.dp, PrimaryEmerald.copy(alpha = 0.45f)),
+                        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
                 ) {
                     Row(
                         modifier = Modifier
@@ -577,16 +574,29 @@ private fun WalletHeaderCard(
     userEmail: String?,
     onSignIn: () -> Unit
 ) {
-    ElevatedCard(
+    Card(
         modifier = Modifier
             .fillMaxWidth()
             .testTag("subscription_wallet_card"),
         shape = RoundedCornerShape(22.dp),
-        colors = CardDefaults.elevatedCardColors(
-            containerColor = MaterialTheme.colorScheme.surface
+        colors = CardDefaults.cardColors(
+            containerColor = DarkSurface
         ),
+        border = BorderStroke(1.dp, SurfaceStroke),
         elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
     ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(
+                    Brush.verticalGradient(
+                        listOf(
+                            AmberAccent.copy(alpha = 0.08f),
+                            Color.Transparent
+                        )
+                    )
+                )
+        ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -731,6 +741,7 @@ private fun WalletHeaderCard(
                 }
             }
         }
+        }
     }
 }
 
@@ -744,17 +755,6 @@ private fun AccessStatusBanner(
     isAdsRemoved: Boolean = false,
     removeAdsExpiryMs: Long = 0L
 ) {
-    val infiniteTransition = rememberInfiniteTransition(label = "pulse")
-    val pulseScale by infiniteTransition.animateFloat(
-        initialValue = 0.98f,
-        targetValue = 1.01f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(1200, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "banner_pulse"
-    )
-
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         if (isAdsRemoved) {
             val adFreeRemaining = (removeAdsExpiryMs - LicenseManager.getCurrentServerTimeMs()).coerceAtLeast(0L)
@@ -1060,25 +1060,54 @@ private fun PassCard(
             .testTag("pass_card_${passTier.id}"),
         shape = RoundedCornerShape(20.dp),
         colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surface
+            containerColor = DarkSurface
         ),
         border = if (isWeekly) {
-            BorderStroke(2.dp, AmberAccent.copy(alpha = 0.7f))
+            BorderStroke(1.75.dp, AmberAccent.copy(alpha = 0.75f))
         } else if (isMonthly) {
-            BorderStroke(2.dp, PrimaryEmerald.copy(alpha = 0.7f))
+            BorderStroke(1.75.dp, PrimaryEmerald.copy(alpha = 0.8f))
         } else if (isRemoveAds) {
-            BorderStroke(2.dp, Color(0xFF8B5CF6).copy(alpha = 0.8f))
+            BorderStroke(1.5.dp, Color(0xFF8B5CF6).copy(alpha = 0.75f))
         } else {
-            BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+            BorderStroke(1.dp, SurfaceStroke)
         },
         elevation = CardDefaults.cardElevation(defaultElevation = if (isWeekly || isMonthly || isRemoveAds) 3.dp else 1.dp)
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(18.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            if (isWeekly || isMonthly || isRemoveAds) {
+                val stripColor = when {
+                    isMonthly -> PrimaryEmerald
+                    isWeekly -> AmberAccent
+                    else -> Color(0xFF8B5CF6)
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(stripColor.copy(alpha = 0.16f))
+                        .padding(horizontal = 18.dp, vertical = 6.dp)
+                ) {
+                    Text(
+                        text = when {
+                            isMonthly -> "BEST VALUE • MAXIMUM SAVINGS"
+                            isWeekly -> "MOST POPULAR CAPTAIN CHOICE"
+                            else -> "AD-FREE APP EXPERIENCE"
+                        },
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = FontWeight.ExtraBold,
+                            letterSpacing = 0.8.sp,
+                            fontSize = 10.sp
+                        ),
+                        color = if (isWeekly) AmberBright else stripColor
+                    )
+                }
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
             // Header Row: Title, Tag, and Price
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1310,6 +1339,7 @@ private fun PassCard(
                     }
                 }
             }
+        }
         }
     }
 }

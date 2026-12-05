@@ -154,7 +154,7 @@ fun OnboardingScreen(
                 .background(
                     Brush.verticalGradient(
                         listOf(
-                            PrimaryEmerald.copy(alpha = 0.09f),
+                            PrimaryEmerald.copy(alpha = 0.11f),
                             DarkBackground,
                             DarkBackground
                         )
@@ -162,7 +162,7 @@ fun OnboardingScreen(
                 )
                 .statusBarsPadding()
                 .navigationBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 16.dp),
+                .padding(horizontal = 16.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.SpaceBetween
         ) {
             // Scrollable Language Selector Area
@@ -172,13 +172,14 @@ fun OnboardingScreen(
                     .verticalScroll(rememberScrollState()),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Spacer(modifier = Modifier.height(8.dp))
+                Spacer(modifier = Modifier.height(6.dp))
 
                 Surface(
-                    shape = CircleShape,
+                    shape = RoundedCornerShape(22.dp),
                     color = DarkElevatedSurface,
                     border = BorderStroke(1.5.dp, PrimaryEmerald.copy(alpha = 0.45f)),
-                    modifier = Modifier.size(68.dp)
+                    shadowElevation = 6.dp,
+                    modifier = Modifier.size(64.dp)
                 ) {
                     Box(
                         contentAlignment = Alignment.Center,
@@ -192,23 +193,30 @@ fun OnboardingScreen(
                             imageVector = Icons.Default.Translate,
                             contentDescription = "Choose Language",
                             tint = PrimaryEmerald,
-                            modifier = Modifier.size(32.dp)
+                            modifier = Modifier.size(30.dp)
                         )
                     }
                 }
 
-                Spacer(modifier = Modifier.height(14.dp))
+                Spacer(modifier = Modifier.height(12.dp))
 
-                Text(
-                    text = "ORDER MASTER",
-                    style = MaterialTheme.typography.labelLarge.copy(
-                        fontWeight = FontWeight.ExtraBold,
-                        letterSpacing = 1.6.sp
-                    ),
-                    color = MaterialTheme.colorScheme.primary
-                )
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = PrimaryEmerald.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, PrimaryEmerald.copy(alpha = 0.35f))
+                ) {
+                    Text(
+                        text = "ORDER MASTER • CAPTAIN COCKPIT",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = FontWeight.ExtraBold,
+                            letterSpacing = 1.2.sp
+                        ),
+                        color = PrimaryEmerald,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                    )
+                }
 
-                Spacer(modifier = Modifier.height(6.dp))
+                Spacer(modifier = Modifier.height(10.dp))
 
                 Text(
                     text = "Apni Bhasha Chunein",
@@ -219,42 +227,63 @@ fun OnboardingScreen(
                     textAlign = TextAlign.Center
                 )
 
-                Spacer(modifier = Modifier.height(6.dp))
+                Spacer(modifier = Modifier.height(4.dp))
 
                 Text(
-                    text = "Jo bhasha aapko sabse aasan lage uspe tap karein.\nApp aur aawaz usi bhasha me chalegi.",
-                    style = MaterialTheme.typography.bodyMedium,
+                    text = "Jo bhasha aapko sabse aasan lage uspe tap karein.\nApp aur voice alerts usi bhasha me chalenge.",
+                    style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center
                 )
 
-                Spacer(modifier = Modifier.height(12.dp))
+                Spacer(modifier = Modifier.height(14.dp))
 
-                // 3-Step Visual Preview Pills
+                // 3-Step Visual Preview Strip
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     listOf(
-                        "1. Permission ON",
-                        "2. Filter Mode",
-                        "3. Ride Shuru"
-                    ).forEach { stepPill ->
+                        "1" to "Permissions",
+                        "2" to "Smart Rules",
+                        "3" to "Auto-Accept"
+                    ).forEach { (stepNum, stepLabel) ->
                         Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = DarkElevatedSurface,
-                            border = BorderStroke(1.dp, SurfaceStroke.copy(alpha = 0.8f)),
+                            shape = RoundedCornerShape(12.dp),
+                            color = DarkSurface,
+                            border = BorderStroke(1.dp, SurfaceStroke.copy(alpha = 0.85f)),
                             modifier = Modifier.weight(1f)
                         ) {
-                            Text(
-                                text = stepPill,
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                textAlign = TextAlign.Center,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 8.dp)
-                            )
+                            ) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = PrimaryEmerald.copy(alpha = 0.18f),
+                                    modifier = Modifier.size(20.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Text(
+                                            text = stepNum,
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontWeight = FontWeight.Black,
+                                                fontSize = 10.sp
+                                            ),
+                                            color = PrimaryEmerald
+                                        )
+                                    }
+                                }
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(
+                                    text = stepLabel,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    textAlign = TextAlign.Center,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                     }
                 }
@@ -301,7 +330,7 @@ fun OnboardingScreen(
                     )
                 }
 
-                Spacer(modifier = Modifier.height(16.dp))
+                Spacer(modifier = Modifier.height(14.dp))
 
                 Column(
                     modifier = Modifier.fillMaxWidth(),
@@ -321,7 +350,7 @@ fun OnboardingScreen(
                             targetValue = if (isSelected) {
                                 PrimaryEmerald
                             } else {
-                                SurfaceStroke.copy(alpha = 0.8f)
+                                SurfaceStroke.copy(alpha = 0.85f)
                             },
                             label = "lang_border_${option.code}"
                         )
@@ -329,7 +358,7 @@ fun OnboardingScreen(
                         Card(
                             shape = RoundedCornerShape(16.dp),
                             colors = CardDefaults.cardColors(containerColor = cardContainer),
-                            border = BorderStroke(if (isSelected) 2.dp else 1.dp, borderColor),
+                            border = BorderStroke(if (isSelected) 1.75.dp else 1.dp, borderColor),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = 64.dp)
@@ -359,7 +388,10 @@ fun OnboardingScreen(
                                             style = MaterialTheme.typography.titleMedium.copy(
                                                 fontWeight = FontWeight.Bold
                                             ),
-                                            color = MaterialTheme.colorScheme.onSurface
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false)
                                         )
                                         if (option.badge != null) {
                                             Surface(
@@ -382,7 +414,9 @@ fun OnboardingScreen(
                                     Text(
                                         text = option.subtitle,
                                         style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
 
@@ -410,7 +444,7 @@ fun OnboardingScreen(
                                             imageVector = Icons.Default.CheckCircle,
                                             contentDescription = "Selected",
                                             tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(24.dp)
+                                            modifier = Modifier.size(22.dp)
                                         )
                                     }
                                 }
@@ -419,80 +453,87 @@ fun OnboardingScreen(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(16.dp))
+                Spacer(modifier = Modifier.height(14.dp))
             }
 
-            // Bottom Action Buttons: Optional Video/Demo + Direct Start
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+            // Bottom Action Bar: Interactive Demo + Primary Start CTA
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = DarkSurface,
+                border = BorderStroke(1.dp, SurfaceStroke.copy(alpha = 0.85f)),
+                modifier = Modifier.fillMaxWidth()
             ) {
-                HorizontalDivider(
-                    thickness = 1.dp,
-                    color = SurfaceStroke.copy(alpha = 0.65f)
-                )
-                OutlinedButton(
-                    onClick = {
-                        AppSettings.setVoiceLanguage(context, selectedCode)
-                        AppSettings.setAppLanguage(context, selectedCode)
-                        showDemoGuide = true
-                    },
-                    shape = RoundedCornerShape(14.dp),
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 48.dp)
-                        .testTag("onboarding_demo_btn")
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.PlayCircleOutline,
-                        contentDescription = null,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = when (selectedCode) {
-                            "en" -> "Watch Interactive Demo"
-                            "hi" -> "वीडियो / लाइव डेमो देखें"
-                            "gu" -> "લાઇવ ડેમો જુઓ"
-                            "mr" -> "लाइव्ह डेमो पहा"
-                            else -> "Live Demo Dekhein"
+                    OutlinedButton(
+                        onClick = {
+                            AppSettings.setVoiceLanguage(context, selectedCode)
+                            AppSettings.setAppLanguage(context, selectedCode)
+                            showDemoGuide = true
                         },
-                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
-                    )
-                }
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, SurfaceStroke),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("onboarding_demo_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.PlayCircleOutline,
+                            contentDescription = null,
+                            tint = PrimaryEmerald,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = when (selectedCode) {
+                                "en" -> "Watch Interactive Demo"
+                                "hi" -> "वीडियो / लाइव डेमो देखें"
+                                "gu" -> "લાઇવ ડેમો જુઓ"
+                                "mr" -> "लाइव्ह डेमो पहा"
+                                else -> "Live Demo Dekhein"
+                            },
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
+                        )
+                    }
 
-                Button(
-                    onClick = completeOnboarding,
-                    shape = RoundedCornerShape(16.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.primary,
-                        contentColor = MaterialTheme.colorScheme.onPrimary
-                    ),
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 56.dp)
-                        .testTag("onboarding_start_btn")
-                ) {
-                    Text(
-                        text = when (selectedCode) {
-                            "en" -> "Start App"
-                            "hi" -> "शुरू करें (Start App)"
-                            "gu" -> "શરૂ કરો (Start App)"
-                            "mr" -> "सुरू करा (Start App)"
-                            else -> "Shuru Karein (Start App)"
-                        },
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.ArrowForward,
-                        contentDescription = null,
-                        modifier = Modifier.size(20.dp)
-                    )
+                    Button(
+                        onClick = completeOnboarding,
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary
+                        ),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 54.dp)
+                            .testTag("onboarding_start_btn")
+                    ) {
+                        Text(
+                            text = when (selectedCode) {
+                                "en" -> "Start Cockpit"
+                                "hi" -> "शुरू करें (Start App)"
+                                "gu" -> "શરૂ કરો (Start App)"
+                                "mr" -> "सुरू करा (Start App)"
+                                else -> "Shuru Karein (Start App)"
+                            },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                            contentDescription = null,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
                 }
             }
         }

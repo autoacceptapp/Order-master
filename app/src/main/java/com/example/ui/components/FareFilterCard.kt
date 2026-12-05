@@ -235,13 +235,22 @@ fun FareFilterCard(
                     Box(
                         modifier = Modifier
                             .size(42.dp)
-                            .clip(CircleShape)
+                            .clip(RoundedCornerShape(12.dp))
                             .background(
                                 if (isEnabled && effectivelyUnlocked) {
-                                    accentColor.copy(alpha = 0.15f)
+                                    accentColor.copy(alpha = 0.16f)
                                 } else {
-                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+                                    DarkElevatedSurface
                                 }
+                            )
+                            .border(
+                                1.dp,
+                                if (isEnabled && effectivelyUnlocked) {
+                                    accentColor.copy(alpha = 0.38f)
+                                } else {
+                                    SurfaceStroke.copy(alpha = 0.65f)
+                                },
+                                RoundedCornerShape(12.dp)
                             ),
                         contentAlignment = Alignment.Center
                     ) {
@@ -249,7 +258,7 @@ fun FareFilterCard(
                             imageVector = icon,
                             contentDescription = title,
                             tint = if (isEnabled && effectivelyUnlocked) accentColor else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(22.dp)
+                            modifier = Modifier.size(21.dp)
                         )
                     }
 
@@ -267,30 +276,14 @@ fun FareFilterCard(
                                 modifier = Modifier.weight(1f, fill = false)
                             )
                             val isActiveOn = isEnabled && effectivelyUnlocked
-                            Surface(
-                                shape = RoundedCornerShape(6.dp),
+                            CockpitStatusPill(
+                                text = if (isActiveOn) "ON" else "OFF",
                                 color = if (isActiveOn) {
-                                    MaterialTheme.colorScheme.primaryContainer
+                                    accentColor
                                 } else {
-                                    MaterialTheme.colorScheme.surfaceVariant
+                                    MaterialTheme.colorScheme.onSurfaceVariant
                                 }
-                            ) {
-                                Text(
-                                    text = if (isActiveOn) "ON" else "OFF",
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontWeight = FontWeight.ExtraBold,
-                                        fontSize = 10.sp,
-                                        color = if (isActiveOn) {
-                                            MaterialTheme.colorScheme.onPrimaryContainer
-                                        } else {
-                                            MaterialTheme.colorScheme.onSurfaceVariant
-                                        }
-                                    ),
-                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
-                                )
-                            }
+                            )
                         }
                         Spacer(modifier = Modifier.height(4.dp))
                         Row(
@@ -609,7 +602,10 @@ fun FareFilterCard(
                             shape = RoundedCornerShape(12.dp),
                             colors = OutlinedTextFieldDefaults.colors(
                                 focusedBorderColor = accentColor,
+                                unfocusedBorderColor = SurfaceStroke,
                                 focusedLabelColor = accentColor,
+                                focusedContainerColor = DarkElevatedSurface.copy(alpha = 0.65f),
+                                unfocusedContainerColor = DarkElevatedSurface.copy(alpha = 0.4f),
                                 cursorColor = accentColor,
                                 errorBorderColor = MaterialTheme.colorScheme.error
                             )
@@ -691,15 +687,17 @@ fun FareFilterCard(
                                             fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
                                         )
                                     },
-                                    shape = RoundedCornerShape(8.dp),
+                                    shape = RoundedCornerShape(10.dp),
                                     colors = FilterChipDefaults.filterChipColors(
+                                        containerColor = DarkElevatedSurface.copy(alpha = 0.7f),
+                                        labelColor = MaterialTheme.colorScheme.onSurface,
                                         selectedContainerColor = accentColor.copy(alpha = 0.22f),
                                         selectedLabelColor = accentColor
                                     ),
                                     border = FilterChipDefaults.filterChipBorder(
                                         enabled = true,
                                         selected = isSelected,
-                                        borderColor = MaterialTheme.colorScheme.outlineVariant,
+                                        borderColor = SurfaceStroke,
                                         selectedBorderColor = accentColor
                                     ),
                                     modifier = Modifier.testTag("${testTag}_chip_${presetVal.toInt()}")

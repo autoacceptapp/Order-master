@@ -138,9 +138,18 @@ fun OrderMasterApp(
     val accessStatus by LicenseManager.accessStatus.collectAsState()
     val unlockedFeatures by LicenseManager.unlockedFeatures.collectAsState()
     val removeAdsExpiryMs by LicenseManager.removeAdsExpiryMs.collectAsState()
+    val pointsBalance by LicenseManager.pointsBalance.collectAsState()
+    val settingsState by viewModel.settingsState.collectAsState()
     val userAuthState by GoogleAuthManager.userAuthState.collectAsState()
     val isRemoveAdsActive = remember(accessStatus, unlockedFeatures, removeAdsExpiryMs) { LicenseManager.isRemoveAdsActive() }
     val shouldShowBannerAds = remember(accessStatus, unlockedFeatures, removeAdsExpiryMs) { LicenseManager.shouldShowBannerAds() }
+    val isProMode = remember(accessStatus) {
+        when (val s = accessStatus) {
+            is AccessStatus.PassActive -> s.passTier.isProPass && s.remainingTimeMs > 0
+            is AccessStatus.TrialActive -> s.remainingTimeMs > 0
+            else -> false
+        }
+    }
 
     // Sync cloud licensing and points whenever Gmail auth state updates
     LaunchedEffect(userAuthState.userEmail, userAuthState.uid) {
@@ -205,13 +214,13 @@ fun OrderMasterApp(
                         text = "ORDER MASTER",
                         style = MaterialTheme.typography.headlineSmall.copy(
                             fontWeight = FontWeight.Black,
-                            letterSpacing = 1.2.sp
+                            letterSpacing = 1.4.sp
                         ),
                         color = MaterialTheme.colorScheme.onBackground
                     )
 
                     Text(
-                        text = "Aasan Auto Ride Helper",
+                        text = "Smart Auto Ride Assistant",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -227,7 +236,7 @@ fun OrderMasterApp(
                     Spacer(modifier = Modifier.height(16.dp))
 
                     Text(
-                        text = "App Taiyaar Ho Raha Hai...",
+                        text = "Loading Your Cockpit...",
                         style = MaterialTheme.typography.titleMedium.copy(
                             fontWeight = FontWeight.SemiBold
                         ),
@@ -237,7 +246,7 @@ fun OrderMasterApp(
                     Spacer(modifier = Modifier.height(6.dp))
 
                     Text(
-                        text = "Aapka account aur filters load ho rahe hain",
+                        text = "Preparing your filters & account sync",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f)
                     )
@@ -286,7 +295,12 @@ fun OrderMasterApp(
                 }
             }
 
-            val isMainTab = currentRoute in listOf(Screen.Home.route, Screen.Filters.route, Screen.History.route)
+            val isMainTab = currentRoute in listOf(
+                Screen.Home.route,
+                Screen.Filters.route,
+                Screen.History.route,
+                Screen.Profile.route
+            )
 
             Scaffold(
                 modifier = Modifier.fillMaxSize(),
@@ -356,9 +370,9 @@ fun OrderMasterApp(
                                 Text(
                                     text = when (currentRoute) {
                                         Screen.Home.route -> "Order Master"
-                                        Screen.Filters.route -> "Saare Filters"
+                                        Screen.Filters.route -> "Smart Filters"
                                         Screen.History.route -> "Ride History"
-                                        Screen.Profile.route -> "Meri Profile"
+                                        Screen.Profile.route -> "Captain Account"
                                         Screen.Settings.route -> "Settings & Permissions"
                                         Screen.ReferAndEarn.route -> "Refer & Earn"
                                         Screen.Subscription.route -> "Pass & Store"
@@ -370,11 +384,43 @@ fun OrderMasterApp(
                                     softWrap = false,
                                     overflow = TextOverflow.Ellipsis,
                                     style = MaterialTheme.typography.titleMedium.copy(
-                                        fontSize = 18.sp,
+                                        fontSize = 17.5.sp,
                                         fontWeight = FontWeight.ExtraBold,
                                         letterSpacing = (-0.3).sp
                                     )
                                 )
+                                if (isMainTab) {
+                                    val serviceOn = settingsState.isAutoAcceptEnabled &&
+                                        AppSettings.isAccessibilityServiceEnabled(context)
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(6.dp)
+                                                .clip(CircleShape)
+                                                .background(if (serviceOn) PrimaryEmerald else AmberAccent)
+                                        )
+                                        Text(
+                                            text = buildString {
+                                                append(if (serviceOn) "LIVE" else "STANDBY")
+                                                append(" • ")
+                                                append(if (isProMode) "PRO" else "FREE")
+                                                append(" • ")
+                                                append("$pointsBalance Pts")
+                                            },
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis,
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontSize = 10.5.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = if (serviceOn) PrimaryEmerald else TextSecondary
+                                            )
+                                        )
+                                    }
+                                }
                             }
                         },
                         actions = {
@@ -717,6 +763,39 @@ fun OrderMasterApp(
                             },
                             modifier = Modifier.testTag("nav_tab_history")
                         )
+
+                        // Tab 4: Account / Profile Hub
+                        NavigationBarItem(
+                            selected = currentRoute == Screen.Profile.route,
+                            onClick = {
+                                if (currentRoute != Screen.Profile.route) {
+                                    navController.navigate(Screen.Profile.route) {
+                                        popUpTo(navController.graph.findStartDestination().id) {
+                                            saveState = true
+                                        }
+                                        launchSingleTop = true
+                                        restoreState = true
+                                    }
+                                }
+                            },
+                            colors = navItemColors,
+                            icon = {
+                                Icon(
+                                    imageVector = if (currentRoute == Screen.Profile.route) Icons.Filled.Person else Icons.Outlined.Person,
+                                    contentDescription = "Account"
+                                )
+                            },
+                            label = {
+                                Text(
+                                    text = "Account",
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis,
+                                    fontWeight = if (currentRoute == Screen.Profile.route) FontWeight.Bold else FontWeight.Medium
+                                )
+                            },
+                            modifier = Modifier.testTag("nav_tab_profile")
+                        )
                     }
                 }
             }
@@ -777,6 +856,11 @@ fun OrderMasterApp(
                     },
                     onNavigateToHelpSupport = {
                         navController.navigate(Screen.HelpSupport.route) {
+                            launchSingleTop = true
+                        }
+                    },
+                    onNavigateToSettings = {
+                        navController.navigate(Screen.Settings.route) {
                             launchSingleTop = true
                         }
                     },

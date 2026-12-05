@@ -98,6 +98,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.auth.GoogleAuthManager
+import com.example.ui.components.CockpitSectionHeader
+import com.example.ui.theme.DarkSurface
 import com.example.ui.theme.PrimaryEmerald
 import com.example.ui.theme.PrimaryEmeraldDark
 import com.example.ui.theme.SurfaceStroke
@@ -307,9 +309,9 @@ fun AppSettingsScreen(
                         .fillMaxWidth()
                         .testTag("settings_google_auth_card")
                         .clickable { onTriggerGoogleSignIn() },
-                    shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    border = CardDefaults.outlinedCardBorder()
+                    shape = RoundedCornerShape(18.dp),
+                    colors = CardDefaults.cardColors(containerColor = DarkSurface),
+                    border = androidx.compose.foundation.BorderStroke(1.dp, SurfaceStroke)
                 ) {
                     Row(
                         modifier = Modifier
@@ -602,14 +604,9 @@ fun AppSettingsScreen(
 
             // 2. Section Header: Critical Core Permissions
             item {
-                Text(
-                    text = "ZAROORI PERMISSIONS",
-                    style = MaterialTheme.typography.labelMedium.copy(
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 1.sp
-                    ),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(start = 4.dp, top = 4.dp)
+                CockpitSectionHeader(
+                    title = "ZAROORI PERMISSIONS",
+                    modifier = Modifier.padding(top = 4.dp)
                 )
             }
 
@@ -632,14 +629,9 @@ fun AppSettingsScreen(
 
             // 3. Section Header: Reliability & System Settings
             item {
-                Text(
-                    text = "BACKGROUND & RELIABILITY",
-                    style = MaterialTheme.typography.labelMedium.copy(
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 1.sp
-                    ),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(start = 4.dp, top = 8.dp)
+                CockpitSectionHeader(
+                    title = "BACKGROUND & RELIABILITY",
+                    modifier = Modifier.padding(top = 6.dp)
                 )
             }
 
@@ -658,14 +650,9 @@ fun AppSettingsScreen(
 
             // 4. Section Header: In-App Updater & Releases
             item {
-                Text(
-                    text = "APP UPDATE CHECK",
-                    style = MaterialTheme.typography.labelMedium.copy(
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 1.sp
-                    ),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(start = 4.dp, top = 8.dp)
+                CockpitSectionHeader(
+                    title = "APP UPDATE CHECK",
+                    modifier = Modifier.padding(top = 6.dp)
                 )
             }
 
@@ -675,16 +662,9 @@ fun AppSettingsScreen(
 
             // 5. Section Header: Troubleshooting & UI Diagnostics
             item {
-                Text(
-                    text = "APP MADAD & CHECKUP",
-                    style = MaterialTheme.typography.labelMedium.copy(
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 1.sp
-                    ),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(start = 4.dp, top = 8.dp)
+                CockpitSectionHeader(
+                    title = "APP MADAD & CHECKUP",
+                    modifier = Modifier.padding(top = 6.dp)
                 )
             }
 
@@ -1914,9 +1894,9 @@ private fun ReportUiIssueDiagnosticsCard(
         modifier = Modifier
             .fillMaxWidth()
             .testTag("settings_report_ui_issue_card"),
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = CardDefaults.outlinedCardBorder()
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = DarkSurface),
+        border = androidx.compose.foundation.BorderStroke(1.dp, SurfaceStroke)
     ) {
         Column(
             modifier = Modifier

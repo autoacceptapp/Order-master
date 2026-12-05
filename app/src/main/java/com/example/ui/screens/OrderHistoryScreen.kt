@@ -60,6 +60,7 @@ import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -74,6 +75,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -84,8 +86,13 @@ import com.example.data.OrderEntity
 import com.example.ui.HistoryFilter
 import androidx.compose.foundation.BorderStroke
 import com.example.ui.OrderMasterViewModel
+import com.example.ui.components.CockpitKpiTile
+import com.example.ui.components.CockpitSectionHeader
+import com.example.ui.components.CockpitStatusPill
 import com.example.ui.theme.AmberBright
+import com.example.ui.theme.BlueAccent
 import com.example.ui.theme.CardGlassSurface
+import com.example.ui.theme.DarkElevatedSurface
 import com.example.ui.theme.DarkSurface
 import com.example.ui.theme.ErrorLight
 import com.example.ui.theme.PrimaryEmerald
@@ -158,6 +165,12 @@ fun OrderHistoryScreen(
     val dateFormat = remember { SimpleDateFormat("dd MMM, hh:mm a", Locale.getDefault()) }
     val acceptedInView = remember(orders) { orders.count { it.isAccepted } }
     val totalKamaiInr = remember(orders) { orders.filter { it.isAccepted }.sumOf { it.fare.toInt() } }
+    val avgFarePerAccepted = remember(totalKamaiInr, acceptedInView) {
+        if (acceptedInView > 0) "₹${totalKamaiInr / acceptedInView}" else "--"
+    }
+    val acceptRatio = remember(acceptedInView, orders.size) {
+        if (orders.isNotEmpty()) acceptedInView.toFloat() / orders.size.toFloat() else 0f
+    }
 
     Column(
         modifier = modifier
@@ -166,39 +179,65 @@ fun OrderHistoryScreen(
             .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Text(
-            text = "Meri Pichhli Kamai & Rides",
-            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-            color = MaterialTheme.colorScheme.onSurface,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-
-        // Kamai Summary Bar (3 compact stat tiles)
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag("history_kamai_summary_bar"),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        // Earnings & Acceptance Telemetry Card
+        Card(
+            shape = RoundedCornerShape(20.dp),
+            colors = CardDefaults.cardColors(containerColor = DarkSurface),
+            border = BorderStroke(1.dp, SurfaceStroke),
+            modifier = Modifier.fillMaxWidth()
         ) {
-            KamaiSummaryTile(
-                label = "Total Dekhi",
-                value = "${orders.size}",
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.weight(1f)
-            )
-            KamaiSummaryTile(
-                label = "Li Gayi",
-                value = "$acceptedInView",
-                tint = PrimaryEmerald,
-                modifier = Modifier.weight(1f)
-            )
-            KamaiSummaryTile(
-                label = "Total Kamai",
-                value = "₹$totalKamaiInr",
-                tint = AmberAccent,
-                modifier = Modifier.weight(1f)
-            )
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                CockpitSectionHeader(
+                    title = "SHIFT RIDES & EARNINGS",
+                    trailing = {
+                        CockpitStatusPill(
+                            text = "${(acceptRatio * 100).toInt()}% ACCEPT",
+                            color = PrimaryEmerald
+                        )
+                    }
+                )
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("history_kamai_summary_bar"),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    CockpitKpiTile(
+                        value = "₹$totalKamaiInr",
+                        label = "Total Kamai",
+                        accentColor = AmberBright,
+                        modifier = Modifier.weight(1f)
+                    )
+                    CockpitKpiTile(
+                        value = "$acceptedInView/${orders.size}",
+                        label = "Li Gayi",
+                        accentColor = PrimaryEmerald,
+                        modifier = Modifier.weight(1f)
+                    )
+                    CockpitKpiTile(
+                        value = avgFarePerAccepted,
+                        label = "Avg / Ride",
+                        accentColor = BlueAccent,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                LinearProgressIndicator(
+                    progress = { acceptRatio.coerceIn(0f, 1f) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(6.dp)
+                        .clip(RoundedCornerShape(3.dp)),
+                    color = PrimaryEmerald,
+                    trackColor = DarkElevatedSurface
+                )
+            }
         }
 
         // Search Bar & Clear Button Row
@@ -238,8 +277,10 @@ fun OrderHistoryScreen(
                 shape = RoundedCornerShape(16.dp),
                 singleLine = true,
                 colors = OutlinedTextFieldDefaults.colors(
-                    focusedContainerColor = MaterialTheme.colorScheme.surface,
-                    unfocusedContainerColor = MaterialTheme.colorScheme.surface
+                    focusedContainerColor = DarkSurface,
+                    unfocusedContainerColor = DarkSurface,
+                    focusedBorderColor = PrimaryEmerald,
+                    unfocusedBorderColor = SurfaceStroke
                 )
             )
 
@@ -462,45 +503,6 @@ fun OrderHistoryScreen(
                 }
             }
         )
-    }
-}
-
-@Composable
-private fun KamaiSummaryTile(
-    label: String,
-    value: String,
-    tint: Color,
-    modifier: Modifier = Modifier
-) {
-    Surface(
-        modifier = modifier,
-        shape = RoundedCornerShape(16.dp),
-        color = tint.copy(alpha = 0.12f),
-        border = BorderStroke(1.dp, tint.copy(alpha = 0.32f))
-    ) {
-        Column(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            Text(
-                text = value,
-                style = MaterialTheme.typography.titleMedium.copy(
-                    fontWeight = FontWeight.ExtraBold,
-                    color = tint
-                ),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelSmall.copy(
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                ),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
     }
 }
 

@@ -132,9 +132,12 @@ import com.example.LicenseManager
 import com.example.PassManager
 import com.example.PassTier
 import com.example.data.PaymentVerificationState
+import com.example.ui.components.CockpitSectionHeader
 import com.example.ui.theme.AmberAccent
 import com.example.ui.theme.AmberBright
+import com.example.ui.theme.DarkSurface
 import com.example.ui.theme.PrimaryEmerald
+import com.example.ui.theme.SurfaceStroke
 
 /**
  * PaymentVerificationScreen
@@ -360,14 +363,7 @@ fun PaymentVerificationScreen(
             if (isPaymentSystemActive && uiState !is PaymentVerificationState.Success && !isPendingTracking) {
                 item {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(
-                            text = "1. APNA PLAN CHUNEIN",
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontWeight = FontWeight.Bold,
-                                letterSpacing = 0.8.sp
-                            ),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                        CockpitSectionHeader(title = "1. APNA PLAN CHUNEIN")
 
                         Row(
                             modifier = Modifier
@@ -650,14 +646,15 @@ private fun MerchantPaymentQrCard(
     onCopyAmount: () -> Unit,
     onOpenUpi: () -> Unit
 ) {
-    ElevatedCard(
+    Card(
         modifier = Modifier
             .fillMaxWidth()
             .testTag("merchant_payment_card"),
         shape = RoundedCornerShape(22.dp),
-        colors = CardDefaults.elevatedCardColors(
-            containerColor = MaterialTheme.colorScheme.surface
+        colors = CardDefaults.cardColors(
+            containerColor = DarkSurface
         ),
+        border = BorderStroke(1.dp, SurfaceStroke),
         elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
     ) {
         Column(
@@ -909,14 +906,15 @@ private fun UtrInputCard(
     val isLoading = uiState is PaymentVerificationState.Loading
     val isPending = uiState is PaymentVerificationState.Pending
 
-    ElevatedCard(
+    Card(
         modifier = Modifier
             .fillMaxWidth()
             .testTag("utr_input_card"),
         shape = RoundedCornerShape(22.dp),
-        colors = CardDefaults.elevatedCardColors(
-            containerColor = MaterialTheme.colorScheme.surface
+        colors = CardDefaults.cardColors(
+            containerColor = DarkSurface
         ),
+        border = BorderStroke(1.dp, SurfaceStroke),
         elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
     ) {
         Column(

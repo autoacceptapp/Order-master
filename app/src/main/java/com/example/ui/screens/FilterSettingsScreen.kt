@@ -11,6 +11,7 @@ import com.example.PassTier
 import com.example.SUPPORTED_LANGUAGES
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,6 +27,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.FlowRow
@@ -101,6 +103,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.AppSettings
+import com.example.SettingsState
 import com.example.PermissionUtils
 import com.example.LicenseManager
 import com.example.AccessStatus
@@ -109,6 +112,8 @@ import com.example.FeatureUnlockDialog
 import com.example.MultiFilterUnlockDialog
 import com.example.ui.OrderMasterViewModel
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import com.example.ui.components.CockpitSectionHeader
+import com.example.ui.components.CockpitStatusPill
 import com.example.ui.components.FareFilterCard
 import com.example.ui.components.AppTutorialGuideDialog
 import com.example.ui.components.AppGuideBannerCard
@@ -407,11 +412,12 @@ fun FilterSettingsScreen(
                 .testTag("filter_settings_list"),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // Live Plain-Language "Iska Matlab Kya Hai?" Summary Card
+            // Live Plain-Language "Active Rules Snapshot" Summary Card
             item {
                 PlainLanguageSummaryCard(
                     heading = filterCopy.summaryHeading,
                     summaryText = plainSummaryText,
+                    settingsState = settingsState,
                     onSpeak = { viewModel.speakFilterExplanation(plainSummaryText) },
                     speakLabel = filterCopy.listenButtonLabel
                 )
@@ -540,6 +546,13 @@ fun FilterSettingsScreen(
                         }
                     }
                 }
+            }
+
+            item {
+                CockpitSectionHeader(
+                    title = "FARE & DISTANCE RULES",
+                    modifier = Modifier.padding(top = 2.dp)
+                )
             }
 
             // =========================================================================================
@@ -891,6 +904,13 @@ fun FilterSettingsScreen(
                         }
                     }
                 }
+            }
+
+            item {
+                CockpitSectionHeader(
+                    title = "AREA, VOICE & AUTOMATION",
+                    modifier = Modifier.padding(top = 4.dp)
+                )
             }
 
             // =========================================================================================
@@ -1893,7 +1913,7 @@ private fun FilterCard(
 }
 
 /**
- * Sticky 3 Smart Modes 1-Tap Preset Bar pinned at the top of FilterSettingsScreen.
+ * Compact 1-tap Smart Modes strip pinned at the top of FilterSettingsScreen.
  */
 @Composable
 private fun SmartModesStickyBar(
@@ -1908,7 +1928,7 @@ private fun SmartModesStickyBar(
     modifier: Modifier = Modifier
 ) {
     Surface(
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(16.dp),
         color = DarkElevatedSurface,
         tonalElevation = 0.dp,
         shadowElevation = 4.dp,
@@ -1916,7 +1936,7 @@ private fun SmartModesStickyBar(
         modifier = modifier.testTag("smart_modes_sticky_bar")
     ) {
         Column(
-            modifier = Modifier.padding(12.dp),
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Row(
@@ -1951,7 +1971,7 @@ private fun SmartModesStickyBar(
                     color = if (activeMode == AppSettings.SmartMode.CUSTOM) {
                         MaterialTheme.colorScheme.tertiary.copy(alpha = 0.16f)
                     } else {
-                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
                     },
                     border = BorderStroke(
                         1.dp,
@@ -1986,7 +2006,9 @@ private fun SmartModesStickyBar(
             }
 
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 SmartModeChip(
@@ -1995,9 +2017,7 @@ private fun SmartModesStickyBar(
                     isSelected = activeMode == AppSettings.SmartMode.SAFE,
                     selectedColor = MaterialTheme.colorScheme.primary,
                     onClick = { onSelectMode(AppSettings.SmartMode.SAFE) },
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("smart_mode_safe")
+                    modifier = Modifier.testTag("smart_mode_safe")
                 )
                 SmartModeChip(
                     label = zyadaKamaiLabel,
@@ -2005,25 +2025,15 @@ private fun SmartModesStickyBar(
                     isSelected = activeMode == AppSettings.SmartMode.ZYADA_KAMAI,
                     selectedColor = MaterialTheme.colorScheme.secondary,
                     onClick = { onSelectMode(AppSettings.SmartMode.ZYADA_KAMAI) },
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("smart_mode_zyada_kamai")
+                    modifier = Modifier.testTag("smart_mode_zyada_kamai")
                 )
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
                 SmartModeChip(
                     label = "Lamba Route",
                     icon = Icons.Default.DirectionsCar,
                     isSelected = false,
                     selectedColor = MaterialTheme.colorScheme.secondary,
                     onClick = onApplyLongRoute,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("smart_mode_lamba_route")
+                    modifier = Modifier.testTag("smart_mode_lamba_route")
                 )
                 SmartModeChip(
                     label = "Reset",
@@ -2031,9 +2041,7 @@ private fun SmartModesStickyBar(
                     isSelected = false,
                     selectedColor = MaterialTheme.colorScheme.tertiary,
                     onClick = onResetDefaults,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("smart_mode_reset")
+                    modifier = Modifier.testTag("smart_mode_reset")
                 )
             }
         }
@@ -2054,7 +2062,7 @@ private fun SmartModeChip(
         color = if (isSelected) selectedColor.copy(alpha = 0.18f) else DarkSurface,
         border = BorderStroke(
             width = if (isSelected) 1.5.dp else 1.dp,
-            color = if (isSelected) selectedColor else SurfaceStroke.copy(alpha = 0.8f)
+            color = if (isSelected) selectedColor else SurfaceStroke.copy(alpha = 0.85f)
         ),
         modifier = modifier
             .heightIn(min = 48.dp)
@@ -2062,7 +2070,7 @@ private fun SmartModeChip(
             .clickable(onClick = onClick)
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center
         ) {
@@ -2089,15 +2097,35 @@ private fun SmartModeChip(
 }
 
 /**
- * Live plain-language summary card ("Iska Matlab Kya Hai?") explaining combined filter rules.
+ * Live plain-language + chip snapshot card ("Abhi Kya Set Hai?") explaining combined filter rules.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PlainLanguageSummaryCard(
     heading: String,
     summaryText: String,
+    settingsState: SettingsState,
     onSpeak: () -> Unit,
     speakLabel: String
 ) {
+    val activeChips = remember(settingsState) {
+        buildList {
+            if (settingsState.isMinFareEnabled) add("Min ₹${settingsState.minFare.toInt()}")
+            if (settingsState.isMaxFareEnabled) add("Max ₹${settingsState.maxFare.toInt()}")
+            if (settingsState.isMaxPickupDistanceEnabled) {
+                add("Pickup ≤${String.format(Locale.US, "%.1f", settingsState.maxPickupDistance)}km")
+            }
+            if (settingsState.isMaxDropDistanceEnabled) {
+                add("Drop ≤${String.format(Locale.US, "%.1f", settingsState.maxDropDistance)}km")
+            }
+            if (settingsState.isMinPerKmRateEnabled) add("Rate ≥₹${settingsState.minPerKmRate.toInt()}/km")
+            if (settingsState.isDestinationBlacklistEnabled && settingsState.blockedLocations.isNotEmpty()) {
+                add("Blocked ${settingsState.blockedLocations.size}")
+            }
+            add(if (settingsState.isAutoClickEnabled) "Auto-Click ON" else "Voice Only")
+        }
+    }
+
     Card(
         shape = RoundedCornerShape(18.dp),
         colors = CardDefaults.cardColors(
@@ -2108,57 +2136,76 @@ private fun PlainLanguageSummaryCard(
             .fillMaxWidth()
             .testTag("plain_language_summary_card")
     ) {
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Box(
-                modifier = Modifier
-                    .size(36.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)),
-                contentAlignment = Alignment.Center
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Icon(
-                    imageVector = Icons.Default.Info,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(20.dp)
-                )
-            }
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = heading,
-                    style = MaterialTheme.typography.labelMedium.copy(
-                        fontWeight = FontWeight.ExtraBold,
-                        color = MaterialTheme.colorScheme.primary
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Info,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp)
                     )
-                )
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = summaryText,
-                    style = MaterialTheme.typography.bodySmall.copy(
-                        fontWeight = FontWeight.Medium,
-                        lineHeight = 18.sp,
-                        color = MaterialTheme.colorScheme.onSurface
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = heading,
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontWeight = FontWeight.ExtraBold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
                     )
-                )
+                    Text(
+                        text = summaryText,
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            fontWeight = FontWeight.Medium,
+                            lineHeight = 18.sp,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    )
+                }
+                IconButton(
+                    onClick = onSpeak,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("summary_speak_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.VolumeUp,
+                        contentDescription = speakLabel,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
             }
-            IconButton(
-                onClick = onSpeak,
-                modifier = Modifier
-                    .size(48.dp)
-                    .testTag("summary_speak_button")
-            ) {
-                Icon(
-                    imageVector = Icons.Default.VolumeUp,
-                    contentDescription = speakLabel,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(22.dp)
-                )
+
+            if (activeChips.isNotEmpty()) {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    activeChips.forEach { chipText ->
+                        CockpitStatusPill(
+                            text = chipText,
+                            color = PrimaryEmerald
+                        )
+                    }
+                }
             }
         }
     }

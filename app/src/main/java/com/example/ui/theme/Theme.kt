@@ -81,61 +81,70 @@ val CaptainTypography = Typography(
         fontSize = 36.sp,
         lineHeight = 42.sp,
         fontWeight = FontWeight.Black,
-        letterSpacing = (-0.8).sp
+        letterSpacing = (-0.8).sp,
+        fontFeatureSettings = "tnum"
     ),
     displayMedium = TextStyle(
         fontFamily = OutfitFontFamily,
         fontSize = 30.sp,
         lineHeight = 36.sp,
         fontWeight = FontWeight.ExtraBold,
-        letterSpacing = (-0.6).sp
+        letterSpacing = (-0.6).sp,
+        fontFeatureSettings = "tnum"
     ),
     displaySmall = TextStyle(
         fontFamily = OutfitFontFamily,
         fontSize = 26.sp,
         lineHeight = 32.sp,
         fontWeight = FontWeight.ExtraBold,
-        letterSpacing = (-0.4).sp
+        letterSpacing = (-0.4).sp,
+        fontFeatureSettings = "tnum"
     ),
     headlineLarge = TextStyle(
         fontFamily = OutfitFontFamily,
         fontSize = 24.sp,
         lineHeight = 30.sp,
         fontWeight = FontWeight.ExtraBold,
-        letterSpacing = (-0.4).sp
+        letterSpacing = (-0.4).sp,
+        fontFeatureSettings = "tnum"
     ),
     headlineMedium = TextStyle(
         fontFamily = OutfitFontFamily,
         fontSize = 22.sp,
         lineHeight = 28.sp,
         fontWeight = FontWeight.ExtraBold,
-        letterSpacing = (-0.3).sp
+        letterSpacing = (-0.3).sp,
+        fontFeatureSettings = "tnum"
     ),
     headlineSmall = TextStyle(
         fontFamily = OutfitFontFamily,
         fontSize = 20.sp,
         lineHeight = 26.sp,
         fontWeight = FontWeight.ExtraBold,
-        letterSpacing = (-0.2).sp
+        letterSpacing = (-0.2).sp,
+        fontFeatureSettings = "tnum"
     ),
     titleLarge = TextStyle(
         fontFamily = OutfitFontFamily,
         fontSize = 19.sp,
         lineHeight = 25.sp,
         fontWeight = FontWeight.Bold,
-        letterSpacing = (-0.2).sp
+        letterSpacing = (-0.2).sp,
+        fontFeatureSettings = "tnum"
     ),
     titleMedium = TextStyle(
         fontFamily = OutfitFontFamily,
         fontSize = 16.5.sp,
         lineHeight = 22.sp,
-        fontWeight = FontWeight.Bold
+        fontWeight = FontWeight.Bold,
+        fontFeatureSettings = "tnum"
     ),
     titleSmall = TextStyle(
         fontFamily = OutfitFontFamily,
         fontSize = 14.5.sp,
         lineHeight = 20.sp,
-        fontWeight = FontWeight.SemiBold
+        fontWeight = FontWeight.SemiBold,
+        fontFeatureSettings = "tnum"
     ),
     bodyLarge = TextStyle(
         fontFamily = PlusJakartaSansFontFamily,
@@ -159,19 +168,22 @@ val CaptainTypography = Typography(
         fontFamily = PlusJakartaSansFontFamily,
         fontSize = 14.sp,
         lineHeight = 18.sp,
-        fontWeight = FontWeight.Bold
+        fontWeight = FontWeight.Bold,
+        fontFeatureSettings = "tnum"
     ),
     labelMedium = TextStyle(
         fontFamily = PlusJakartaSansFontFamily,
         fontSize = 12.sp,
         lineHeight = 16.sp,
-        fontWeight = FontWeight.SemiBold
+        fontWeight = FontWeight.SemiBold,
+        fontFeatureSettings = "tnum"
     ),
     labelSmall = TextStyle(
         fontFamily = PlusJakartaSansFontFamily,
         fontSize = 11.sp,
         lineHeight = 14.sp,
-        fontWeight = FontWeight.Medium
+        fontWeight = FontWeight.Medium,
+        fontFeatureSettings = "tnum"
     )
 )
 

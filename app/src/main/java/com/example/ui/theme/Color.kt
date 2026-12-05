@@ -2,7 +2,7 @@ package com.example.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-// Brand palette: high-contrast driver theme with electric emerald & warm amber accents
+// Brand palette: high-contrast dark cockpit theme with electric emerald & amber accents
 val PrimaryEmerald = Color(0xFF10B981)
 val PrimaryEmeraldDark = Color(0xFF059669)
 val EmeraldGlow = Color(0xFF34D399)
@@ -18,11 +18,11 @@ val BlueAccent = Color(0xFF38BDF8)
 val BlueAccentDark = Color(0xFF0284C7)
 val PurpleAccent = Color(0xFFA78BFA)
 
-val DarkBackground = Color(0xFF090E1A)
-val DarkSurface = Color(0xFF111827)
-val DarkSurfaceVariant = Color(0xFF1A2234)
-val DarkElevatedSurface = Color(0xFF162033)
-val SurfaceStroke = Color(0xFF28334A)
+val DarkBackground = Color(0xFF070B14)
+val DarkSurface = Color(0xFF0F172A)
+val DarkSurfaceVariant = Color(0xFF1A253B)
+val DarkElevatedSurface = Color(0xFF162136)
+val SurfaceStroke = Color(0xFF25344E)
 
 val LightBackground = Color(0xFFF8FAFC)
 val LightSurface = Color(0xFFFFFFFF)
@@ -44,4 +44,4 @@ val OnErrorContainer = Color(0xFFFECACA)
 val SuccessBright = Color(0xFF34D399)
 val AmberBright = Color(0xFFFBBF24)
 val IndigoAccent = Color(0xFFA78BFA)
-val CardGlassSurface = Color(0xFF131C2E)
+val CardGlassSurface = Color(0xFF121C30)

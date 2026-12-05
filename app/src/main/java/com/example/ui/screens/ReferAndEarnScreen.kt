@@ -87,6 +87,9 @@ import com.example.LicenseManager
 import com.example.ReferralManager
 import com.example.auth.GoogleAuthManager
 import com.example.ui.components.GoogleSignInBottomSheet
+import com.example.ui.theme.DarkElevatedSurface
+import com.example.ui.theme.DarkSurface
+import com.example.ui.theme.SurfaceStroke
 import kotlinx.coroutines.launch
 
 private val WhatsAppColor = Color(0xFF25D366)
@@ -330,15 +333,16 @@ private fun BonusHeaderCard(
     hasClaimedWelcomeBonus: Boolean,
     modifier: Modifier = Modifier
 ) {
-    ElevatedCard(
+    Card(
         modifier = modifier
             .fillMaxWidth()
             .testTag("referral_bonus_header_card"),
         shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.elevatedCardColors(
-            containerColor = MaterialTheme.colorScheme.surface
+        colors = CardDefaults.cardColors(
+            containerColor = DarkSurface
         ),
-        elevation = CardDefaults.elevatedCardElevation(defaultElevation = 2.dp)
+        border = BorderStroke(1.dp, GoldAccent.copy(alpha = 0.4f)),
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
     ) {
         Column(
             modifier = Modifier
@@ -498,8 +502,9 @@ private fun MyReferralCodeCard(
             .testTag("my_referral_code_card"),
         shape = RoundedCornerShape(20.dp),
         colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surface
+            containerColor = DarkSurface
         ),
+        border = BorderStroke(1.dp, SurfaceStroke),
         elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
     ) {
         Column(
@@ -706,8 +711,9 @@ private fun EnterReferralCodeCard(
             .testTag("enter_referral_code_card"),
         shape = RoundedCornerShape(20.dp),
         colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surface
+            containerColor = DarkSurface
         ),
+        border = BorderStroke(1.dp, SurfaceStroke),
         elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
     ) {
         Column(
@@ -943,8 +949,9 @@ private fun ReferralInstructionsCard(
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(20.dp),
         colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surface
-        )
+            containerColor = DarkSurface
+        ),
+        border = BorderStroke(1.dp, SurfaceStroke)
     ) {
         Column(
             modifier = Modifier

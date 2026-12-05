@@ -80,15 +80,22 @@ import androidx.compose.foundation.Image
 import androidx.compose.ui.res.painterResource
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.Logout
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SupportAgent
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.launch
 import androidx.compose.foundation.BorderStroke
 import com.example.ui.OrderMasterViewModel
 import com.example.ui.components.AppVersionInfoCard
+import com.example.ui.components.CockpitKpiTile
+import com.example.ui.components.CockpitSectionHeader
+import com.example.ui.components.CockpitStatusPill
 import com.example.ui.theme.AmberAccent
 import com.example.ui.theme.AmberBright
 import com.example.ui.theme.BlueAccent
+import com.example.ui.theme.CardGlassSurface
+import com.example.ui.theme.DarkElevatedSurface
 import com.example.ui.theme.DarkSurface
 import com.example.ui.theme.IndigoAccent
 import com.example.ui.theme.PrimaryEmerald
@@ -101,6 +108,7 @@ fun ProfileScreen(
     onNavigateToReferAndEarn: () -> Unit = {},
     onNavigateToSubscription: () -> Unit = {},
     onNavigateToHelpSupport: () -> Unit = {},
+    onNavigateToSettings: () -> Unit = {},
     onTriggerGoogleSignIn: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -511,7 +519,12 @@ fun ProfileScreen(
             }
         }
 
-        // 1.5. Captain Passes & Points Wallet Card
+        // 2. Quick Actions Hub Header
+        item {
+            CockpitSectionHeader(title = "CAPTAIN HUB & TOOLS")
+        }
+
+        // 2a. Captain Passes & Points Wallet Card
         item {
             Card(
                 onClick = onNavigateToSubscription,
@@ -571,39 +584,16 @@ fun ProfileScreen(
                                     modifier = Modifier.weight(1f, fill = false)
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Surface(
-                                    shape = RoundedCornerShape(6.dp),
-                                    color = AmberAccent.copy(alpha = 0.2f)
-                                ) {
-                                    Text(
-                                        text = "$pointsBalance Pts",
-                                        style = MaterialTheme.typography.labelSmall.copy(
-                                            fontWeight = FontWeight.Bold,
-                                            color = AmberBright
-                                        ),
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                    )
-                                }
+                                CockpitStatusPill(
+                                    text = "$pointsBalance Pts",
+                                    color = AmberBright
+                                )
                                 if (isAdsRemoved) {
                                     Spacer(modifier = Modifier.width(6.dp))
-                                    Surface(
-                                        shape = RoundedCornerShape(6.dp),
-                                        color = IndigoAccent.copy(alpha = 0.18f)
-                                    ) {
-                                        Text(
-                                            text = "AD FREE",
-                                            style = MaterialTheme.typography.labelSmall.copy(
-                                                fontWeight = FontWeight.Bold,
-                                                fontSize = 10.sp,
-                                                color = IndigoAccent
-                                            ),
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                        )
-                                    }
+                                    CockpitStatusPill(
+                                        text = "AD FREE",
+                                        color = IndigoAccent
+                                    )
                                 }
                             }
                             Spacer(modifier = Modifier.height(2.dp))
@@ -639,18 +629,16 @@ fun ProfileScreen(
             }
         }
 
-        // 2. Refer & Earn Card
+        // 2b. System Permissions & Engine Setup Card
         item {
             Card(
-                onClick = onNavigateToReferAndEarn,
+                onClick = onNavigateToSettings,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .testTag("profile_refer_and_earn_card"),
+                    .testTag("profile_settings_card"),
                 shape = RoundedCornerShape(20.dp),
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.surface
-                ),
-                border = CardDefaults.outlinedCardBorder()
+                colors = CardDefaults.cardColors(containerColor = DarkSurface),
+                border = BorderStroke(1.dp, SurfaceStroke.copy(alpha = 0.85f))
             ) {
                 Row(
                     modifier = Modifier
@@ -667,14 +655,75 @@ fun ProfileScreen(
                         Box(
                             modifier = Modifier
                                 .size(44.dp)
-                                .clip(CircleShape)
-                                .background(Color(0xFFF59E0B).copy(alpha = 0.15f)),
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(BlueAccent.copy(alpha = 0.14f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Settings,
+                                contentDescription = "Permissions & Setup",
+                                tint = BlueAccent,
+                                modifier = Modifier.size(23.dp)
+                            )
+                        }
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = "Permissions & System Setup",
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "Accessibility, Overlay, Battery aur OEM Auto-Start check karein",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    Icon(
+                        imageVector = Icons.Default.ChevronRight,
+                        contentDescription = "Open Permissions & Setup",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+
+        // 2c. Refer & Earn Card
+        item {
+            Card(
+                onClick = onNavigateToReferAndEarn,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("profile_refer_and_earn_card"),
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = DarkSurface
+                ),
+                border = BorderStroke(1.dp, SurfaceStroke.copy(alpha = 0.85f))
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(18.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(AmberAccent.copy(alpha = 0.15f)),
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Stars,
                                 contentDescription = null,
-                                tint = Color(0xFFF59E0B),
+                                tint = AmberBright,
                                 modifier = Modifier.size(24.dp)
                             )
                         }
@@ -694,22 +743,10 @@ fun ProfileScreen(
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f, fill = false)
                                 )
-                                Surface(
-                                    shape = RoundedCornerShape(6.dp),
-                                    color = MaterialTheme.colorScheme.primaryContainer
-                                ) {
-                                    Text(
-                                        text = "$pointsBalance PTS",
-                                        style = MaterialTheme.typography.labelSmall.copy(
-                                            fontWeight = FontWeight.Black,
-                                            fontSize = 10.sp,
-                                            color = MaterialTheme.colorScheme.primary
-                                        ),
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                    )
-                                }
+                                CockpitStatusPill(
+                                    text = "$pointsBalance PTS",
+                                    color = PrimaryEmerald
+                                )
                             }
                             Text(
                                 text = "Code: ${referralCode.orEmpty()} • Har dost par +20 Pts",
@@ -729,7 +766,7 @@ fun ProfileScreen(
             }
         }
 
-        // 3. Help & Support Card
+        // 2d. Help & Support Card
         item {
             Card(
                 onClick = onNavigateToHelpSupport,
@@ -738,9 +775,9 @@ fun ProfileScreen(
                     .testTag("profile_help_support_card"),
                 shape = RoundedCornerShape(20.dp),
                 colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.surface
+                    containerColor = DarkSurface
                 ),
-                border = CardDefaults.outlinedCardBorder()
+                border = BorderStroke(1.dp, SurfaceStroke.copy(alpha = 0.85f))
             ) {
                 Row(
                     modifier = Modifier
@@ -757,7 +794,7 @@ fun ProfileScreen(
                         Box(
                             modifier = Modifier
                                 .size(44.dp)
-                                .clip(CircleShape)
+                                .clip(RoundedCornerShape(12.dp))
                                 .background(PrimaryEmerald.copy(alpha = 0.14f)),
                             contentAlignment = Alignment.Center
                         ) {
@@ -790,68 +827,70 @@ fun ProfileScreen(
             }
         }
 
-        // 4. Shift & Automation Performance Summary
+        // 3. Shift & Automation Performance Telemetry
         item {
+            val passRatio = remember(totalOrders, acceptedOrders) {
+                if (totalOrders > 0) (acceptedOrders.toFloat() / totalOrders.toFloat()).coerceIn(0f, 1f) else 0f
+            }
             Card(
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("performance_stats_card"),
                 shape = RoundedCornerShape(20.dp),
                 colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.surface
+                    containerColor = DarkSurface
                 ),
-                border = CardDefaults.outlinedCardBorder()
+                border = BorderStroke(1.dp, SurfaceStroke.copy(alpha = 0.85f))
             ) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(18.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Speed,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Text(
-                            text = "Meri Ride Performance",
-                            style = MaterialTheme.typography.titleMedium.copy(
-                                fontWeight = FontWeight.Bold
+                    CockpitSectionHeader(
+                        title = "RIDE PERFORMANCE",
+                        trailing = {
+                            CockpitStatusPill(
+                                text = if (totalOrders > 0) "RATE $acceptanceRateDisplay" else "NO DATA",
+                                color = PrimaryEmerald
                             )
-                        )
-                    }
+                        }
+                    )
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        StatTile(
-                            title = "Total Dekhi",
+                        CockpitKpiTile(
                             value = "$totalOrders",
-                            subtitle = "Rides",
-                            modifier = Modifier.weight(1f),
-                            color = MaterialTheme.colorScheme.primary
+                            label = "Total Dekhi",
+                            accentColor = BlueAccent,
+                            modifier = Modifier.weight(1f)
                         )
-                        StatTile(
-                            title = "Li Gayi",
+                        CockpitKpiTile(
                             value = "$acceptedOrders",
-                            subtitle = "Accepted",
-                            modifier = Modifier.weight(1f),
-                            color = PrimaryEmerald
+                            label = "Li Gayi",
+                            accentColor = PrimaryEmerald,
+                            modifier = Modifier.weight(1f)
                         )
-                        StatTile(
-                            title = "Pass Rate",
+                        CockpitKpiTile(
                             value = acceptanceRateDisplay,
-                            subtitle = "Hisaab",
-                            modifier = Modifier.weight(1f),
-                            color = AmberAccent
+                            label = "Pass Rate",
+                            accentColor = AmberBright,
+                            modifier = Modifier.weight(1f)
                         )
                     }
+
+                    LinearProgressIndicator(
+                        progress = { passRatio },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(6.dp)
+                            .clip(RoundedCornerShape(3.dp)),
+                        color = PrimaryEmerald,
+                        trackColor = DarkElevatedSurface
+                    )
                 }
             }
         }
@@ -866,93 +905,5 @@ fun ProfileScreen(
         item {
             Spacer(modifier = Modifier.height(16.dp))
         }
-    }
-}
-
-@Composable
-private fun StatTile(
-    title: String,
-    value: String,
-    subtitle: String,
-    color: Color,
-    modifier: Modifier = Modifier
-) {
-    Surface(
-        modifier = modifier,
-        shape = RoundedCornerShape(16.dp),
-        color = color.copy(alpha = 0.12f),
-        border = BorderStroke(1.dp, color.copy(alpha = 0.32f))
-    ) {
-        Column(
-            modifier = Modifier.padding(12.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            Text(
-                text = value,
-                style = MaterialTheme.typography.titleLarge.copy(
-                    fontWeight = FontWeight.ExtraBold,
-                    color = color
-                ),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Spacer(modifier = Modifier.height(2.dp))
-            Text(
-                text = title,
-                style = MaterialTheme.typography.labelSmall.copy(
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurface
-                ),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.labelSmall.copy(
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontSize = 10.sp
-                ),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-    }
-}
-
-@Composable
-private fun InfoRow(
-    icon: ImageVector,
-    label: String,
-    value: String
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(16.dp)
-            )
-            Text(
-                text = label,
-                style = MaterialTheme.typography.bodyMedium.copy(
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            )
-        }
-        Text(
-            text = value,
-            style = MaterialTheme.typography.bodyMedium.copy(
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-        )
     }
 }

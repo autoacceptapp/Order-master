@@ -101,16 +101,30 @@ import com.example.TTSManager
 import com.example.auth.GoogleAuthManager
 import androidx.compose.foundation.Image
 import androidx.compose.ui.res.painterResource
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.AccountCircle
+import androidx.compose.material.icons.filled.Assessment
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.CardGiftcard
 import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.DirectionsCar
+import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.SupportAgent
+import androidx.compose.material.icons.filled.TouchApp
+import androidx.compose.material.icons.filled.TrendingUp
+import androidx.compose.material.icons.filled.Tune
+import com.example.FeatureIds
 import com.example.data.PaymentVerificationRepository
 import com.example.data.PaymentVerificationState
 import com.example.ui.OrderMasterViewModel
+import com.example.ui.components.CockpitKpiTile
+import com.example.ui.components.CockpitSectionHeader
+import com.example.ui.components.CockpitStatusPill
+import com.example.ui.components.CockpitSurfaceCard
+import com.example.ui.components.launchRapidoCaptainApp
 import com.example.ui.theme.AmberAccent
 import com.example.ui.theme.AmberBright
 import com.example.ui.theme.BlueAccent
@@ -143,9 +157,13 @@ fun HomeScreen(
     val settingsState by viewModel.settingsState.collectAsState()
     val logs by viewModel.liveLogs.collectAsState()
     val ttsStatus by viewModel.ttsStatus.collectAsState()
+    val orderHistory by viewModel.orderHistory.collectAsState()
+    val totalOrdersCount by viewModel.totalOrdersCount.collectAsState()
+    val acceptedOrdersCount by viewModel.acceptedOrdersCount.collectAsState()
     val userAuthState by GoogleAuthManager.userAuthState.collectAsState()
     val accessStatus by LicenseManager.accessStatus.collectAsState()
     val unlockedFeatures by LicenseManager.unlockedFeatures.collectAsState()
+    val lockedFeatures by LicenseManager.lockedFeatures.collectAsState()
     val removeAdsExpiryMs by LicenseManager.removeAdsExpiryMs.collectAsState()
     val isAdsRemoved = remember(accessStatus, unlockedFeatures, removeAdsExpiryMs) { LicenseManager.isAdsRemoved() }
     val pointsBalance by LicenseManager.pointsBalance.collectAsState()
@@ -256,6 +274,43 @@ fun HomeScreen(
     }
     val pulseScaleProvider = remember(pulseScaleState) { { pulseScaleState.value } }
 
+    val isProMode = remember(accessStatus) {
+        when (val s = accessStatus) {
+            is AccessStatus.PassActive -> s.passTier.isProPass && s.remainingTimeMs > 0
+            is AccessStatus.TrialActive -> s.remainingTimeMs > 0
+            else -> false
+        }
+    }
+    val hasAutoClickFast = remember(accessStatus, unlockedFeatures, lockedFeatures) {
+        LicenseManager.isFeatureUnlocked(FeatureIds.AUTO_CLICK) &&
+            !LicenseManager.isFeatureLockedByAdmin(FeatureIds.AUTO_CLICK)
+    }
+    val hasAnyAutoCapability = remember(accessStatus, unlockedFeatures, lockedFeatures) {
+        LicenseManager.hasAnyAutoAcceptCapability() &&
+            !LicenseManager.isFeatureLockedByAdmin(FeatureIds.AUTO_CLICK)
+    }
+    val hasVoiceUnlocked = remember(accessStatus, unlockedFeatures, lockedFeatures) {
+        LicenseManager.isFeatureUnlocked(FeatureIds.TTS_VOICE) &&
+            !LicenseManager.isFeatureLockedByAdmin(FeatureIds.TTS_VOICE)
+    }
+    val hasOverlayUnlocked = remember(accessStatus, unlockedFeatures, lockedFeatures) {
+        LicenseManager.isFeatureUnlocked(FeatureIds.FLOATING_OVERLAY) &&
+            !LicenseManager.isFeatureLockedByAdmin(FeatureIds.FLOATING_OVERLAY)
+    }
+
+    val acceptedEarningsInr = remember(orderHistory) {
+        orderHistory.filter { it.isAccepted }.sumOf { it.fare.toInt() }
+    }
+    val rejectedOrdersCount = remember(totalOrdersCount, acceptedOrdersCount) {
+        (totalOrdersCount - acceptedOrdersCount).coerceAtLeast(0)
+    }
+    val acceptRatePct = remember(totalOrdersCount, acceptedOrdersCount) {
+        if (totalOrdersCount > 0) ((acceptedOrdersCount * 100f) / totalOrdersCount).toInt() else 0
+    }
+    val activeSmartMode = remember(settingsState) {
+        AppSettings.detectActiveSmartMode(settingsState)
+    }
+
     val guidedSetupState = remember(isServiceRunningInSystem, settingsState, isAutomationActive) {
         computeGuidedSetupState(
             isAccessibilityEnabled = isServiceRunningInSystem,
@@ -268,11 +323,11 @@ fun HomeScreen(
         modifier = modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         // =========================================================================================
-        // COMPONENT -1: SELF-HEALING 1-TAP SETUP & OEM HEALTH CARD (TOP PRIORITY)
+        // PRIORITY ALERTS: SELF-HEALING 1-TAP SETUP & PENDING UTR
         // =========================================================================================
         if (!isServiceRunningInSystem || !isOverlayEnabled || !isBatteryUnrestricted) {
             FixSetupTopCard(
@@ -303,36 +358,125 @@ fun HomeScreen(
         }
 
         // =========================================================================================
-        // COMPONENT 0: 3-STEP GUIDED SETUP BANNER (ALWAYS CLEAR NEXT ACTION)
+        // HERO AUTOMATION COCKPIT: MASTER TOGGLE + SPEED TIER + 1-TAP QUICK CONTROLS
         // =========================================================================================
-        HomeSectionLabel(title = "AUTO RIDE CONTROL")
-
-        GuidedSetupBanner(
-            state = guidedSetupState,
-            onFixNow = {
-                when (guidedSetupState.nextIncompleteStep) {
-                    1 -> launchAccessibilitySettingsWithGuideFallback()
-                    2 -> onNavigateToFilters()
-                    3 -> handleOpenAccessibilityService()
-                }
-            }
+        CockpitSectionHeader(
+            title = "CAPTAIN COCKPIT",
+            subtitle = if (isProMode) "Pro Priority Scan • 300-800ms" else "Free Mode Scan • 1-2s"
         )
 
-        // =========================================================================================
-        // COMPONENT 1: MASTER TOGGLE SWITCH & ACCESSIBILITY STATUS
-        // =========================================================================================
         MasterToggleCard(
             isAutomationActive = isAutomationActive,
             isServiceRunningInSystem = isServiceRunningInSystem,
             isAutoAcceptEnabled = settingsState.isAutoAcceptEnabled,
+            isProMode = isProMode,
+            hasAutoClickFast = hasAutoClickFast,
+            isAutoClickEnabled = settingsState.isAutoClickEnabled && hasAnyAutoCapability,
+            isVoiceEnabled = settingsState.isVoiceAnnouncerEnabled && hasVoiceUnlocked,
+            isOverlayEnabled = settingsState.isFloatingOverlayEnabled && hasOverlayUnlocked && isOverlayEnabled,
             pulseScaleProvider = pulseScaleProvider,
             onToggle = handleOpenAccessibilityService,
-            onFixService = launchAccessibilitySettingsWithGuideFallback
+            onFixService = launchAccessibilitySettingsWithGuideFallback,
+            onToggleAutoClick = {
+                if (hasAnyAutoCapability) {
+                    viewModel.toggleAutoClick(!settingsState.isAutoClickEnabled)
+                } else {
+                    Toast.makeText(context, "Filters me jakar Auto-Click kholein", Toast.LENGTH_SHORT).show()
+                    onNavigateToFilters()
+                }
+            },
+            onToggleVoice = {
+                if (hasVoiceUnlocked) {
+                    viewModel.toggleVoiceAnnouncer(!settingsState.isVoiceAnnouncerEnabled)
+                } else {
+                    Toast.makeText(context, "Voice Alert unlock karne ke liye Filters kholein", Toast.LENGTH_SHORT).show()
+                    onNavigateToFilters()
+                }
+            },
+            onToggleOverlay = {
+                if (!hasOverlayUnlocked) {
+                    Toast.makeText(context, "Floating Button unlock karne ke liye Filters kholein", Toast.LENGTH_SHORT).show()
+                    onNavigateToFilters()
+                } else if (!PermissionUtils.canDrawOverlays(context)) {
+                    PermissionUtils.openOverlaySettings(context)
+                } else {
+                    viewModel.toggleFloatingOverlay(!settingsState.isFloatingOverlayEnabled)
+                }
+            },
+            onLaunchRapido = { launchRapidoCaptainApp(context) }
         )
 
         // =========================================================================================
-        // COMPONENT 1.1: COLLAPSIBLE 1-TAP PERMISSION & OEM HEALTH CHECKLIST
+        // SHIFT TELEMETRY KPI STRIP
         // =========================================================================================
+        CockpitSectionHeader(
+            title = "SHIFT TELEMETRY",
+            subtitle = "Recorded ride decisions & estimated earnings"
+        )
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("home_shift_telemetry_row"),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            CockpitKpiTile(
+                label = "Accepted ₹",
+                value = "₹$acceptedEarningsInr",
+                subtitle = "$acceptedOrdersCount rides",
+                accentColor = PrimaryEmerald,
+                icon = Icons.Default.TrendingUp,
+                modifier = Modifier.weight(1f)
+            )
+            CockpitKpiTile(
+                label = "Scanned",
+                value = "$totalOrdersCount",
+                subtitle = "$rejectedOrdersCount skipped",
+                accentColor = BlueAccent,
+                icon = Icons.Default.Assessment,
+                modifier = Modifier.weight(1f)
+            )
+            CockpitKpiTile(
+                label = "Accept Rate",
+                value = if (totalOrdersCount > 0) "$acceptRatePct%" else "--",
+                subtitle = settingsState.lastAcceptedFare?.takeIf { it > 0 }?.let { "Last ₹${it.toInt()}" } ?: "No rides yet",
+                accentColor = AmberBright,
+                icon = Icons.Default.FlashOn,
+                modifier = Modifier.weight(1f)
+            )
+        }
+
+        // =========================================================================================
+        // ACTIVE FILTER RULES SNAPSHOT
+        // =========================================================================================
+        CockpitSectionHeader(
+            title = "ACTIVE FILTER RULES",
+            actionLabel = "Edit Rules",
+            onAction = onNavigateToFilters
+        )
+
+        ActiveRulesSnapshotCard(
+            settingsState = settingsState,
+            activeSmartMode = activeSmartMode,
+            onOpenFilters = onNavigateToFilters
+        )
+
+        // =========================================================================================
+        // GUIDED SETUP & COLLAPSIBLE PERMISSIONS HEALTH
+        // =========================================================================================
+        if (guidedSetupState.nextIncompleteStep != 0) {
+            GuidedSetupBanner(
+                state = guidedSetupState,
+                onFixNow = {
+                    when (guidedSetupState.nextIncompleteStep) {
+                        1 -> launchAccessibilitySettingsWithGuideFallback()
+                        2 -> onNavigateToFilters()
+                        3 -> handleOpenAccessibilityService()
+                    }
+                }
+            )
+        }
+
         var showAllPermissionsChecklist by remember { mutableStateOf(false) }
         val readyCoreCount = listOf(
             isServiceRunningInSystem,
@@ -343,7 +487,7 @@ fun HomeScreen(
         Surface(
             shape = RoundedCornerShape(16.dp),
             color = DarkElevatedSurface,
-            border = BorderStroke(1.dp, SurfaceStroke.copy(alpha = 0.8f)),
+            border = BorderStroke(1.dp, SurfaceStroke.copy(alpha = 0.85f)),
             modifier = Modifier
                 .fillMaxWidth()
                 .defaultMinSize(minHeight = 48.dp)
@@ -369,37 +513,34 @@ fun HomeScreen(
                         tint = if (readyCoreCount == 3) PrimaryEmerald else AmberAccent,
                         modifier = Modifier.size(20.dp)
                     )
-                    Text(
-                        text = "Sabhi 4 Permissions Dekhein",
-                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false)
-                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "System & OEM Permissions",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = if (readyCoreCount == 3) "All core permissions active" else "Tap to review & fix background kills",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = (if (readyCoreCount == 3) PrimaryEmerald else AmberAccent).copy(alpha = 0.14f)
-                    ) {
-                        Text(
-                            text = if (readyCoreCount == 3) "Ready" else "$readyCoreCount/3",
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontWeight = FontWeight.Bold,
-                                color = if (readyCoreCount == 3) PrimaryEmerald else AmberAccent
-                            ),
-                            maxLines = 1,
-                            softWrap = false,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                        )
-                    }
+                    CockpitStatusPill(
+                        text = if (readyCoreCount == 3) "3/3 READY" else "$readyCoreCount/3",
+                        color = if (readyCoreCount == 3) PrimaryEmerald else AmberAccent
+                    )
                     Icon(
                         imageVector = if (showAllPermissionsChecklist) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                        contentDescription = if (showAllPermissionsChecklist) "Chhupayein" else "Sabhi 4 Permissions Dekhein",
+                        contentDescription = if (showAllPermissionsChecklist) "Collapse Permissions" else "Expand Permissions",
                         tint = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
@@ -421,8 +562,28 @@ fun HomeScreen(
         }
 
         // =========================================================================================
-        // COMPONENT 1.2: INTERACTIVE APP & FILTER SETUP GUIDE BANNER
+        // ACCOUNT, PASS & SUPPORT HUB
         // =========================================================================================
+        CockpitSectionHeader(title = "ACCOUNT, PASS & SUPPORT")
+
+        GoogleAuthStatusCard(
+            isLoggedIn = userAuthState.isLoggedIn,
+            userName = userAuthState.userName,
+            userEmail = userAuthState.userEmail,
+            onTriggerSignIn = onTriggerGoogleSignIn
+        )
+
+        LicenseStatusHomeCard(
+            accessStatus = accessStatus,
+            pointsBalance = pointsBalance,
+            isAdsRemoved = isAdsRemoved,
+            onOpenStore = onNavigateToSubscription
+        )
+
+        HomeHelpSupportCard(
+            onOpenHelpSupport = onNavigateToHelpSupport
+        )
+
         AppGuideBannerCard(
             onOpenGuide = { showTutorialDialog = true }
         )
@@ -438,38 +599,9 @@ fun HomeScreen(
         }
 
         // =========================================================================================
-        // COMPONENT 1.5: GOOGLE ACCOUNT & CLOUD SYNC CARD
+        // LIVE MONITOR FEED SECTION
         // =========================================================================================
-        HomeSectionLabel(title = "ACCOUNT & PASS")
-
-        GoogleAuthStatusCard(
-            isLoggedIn = userAuthState.isLoggedIn,
-            userName = userAuthState.userName,
-            userEmail = userAuthState.userEmail,
-            onTriggerSignIn = onTriggerGoogleSignIn
-        )
-
-        // =========================================================================================
-        // COMPONENT 1.6: CAPTAIN PASS & WALLET STATUS
-        // =========================================================================================
-        LicenseStatusHomeCard(
-            accessStatus = accessStatus,
-            pointsBalance = pointsBalance,
-            isAdsRemoved = isAdsRemoved,
-            onOpenStore = onNavigateToSubscription
-        )
-
-        // =========================================================================================
-        // COMPONENT 1.7: HELP & SUPPORT ENTRY CARD
-        // =========================================================================================
-        HomeHelpSupportCard(
-            onOpenHelpSupport = onNavigateToHelpSupport
-        )
-
-        // =========================================================================================
-        // COMPONENT 2: LIVE FEED / ACTIVE MONITOR SECTION
-        // =========================================================================================
-        HomeSectionLabel(title = "LIVE MONITOR")
+        CockpitSectionHeader(title = "LIVE MONITOR")
 
         LiveFeedSection(
             logs = logs,
@@ -551,16 +683,26 @@ private fun HomeHelpSupportCard(
 }
 
 /**
- * Prominent, tactile Master Automation toggle card with real-time status indicators.
+ * Prominent, tactile Hero Automation Cockpit card with real-time status, speed tier,
+ * 1-tap operational quick toggles, and direct Rapido launcher.
  */
 @Composable
 private fun MasterToggleCard(
     isAutomationActive: Boolean,
     isServiceRunningInSystem: Boolean,
     isAutoAcceptEnabled: Boolean,
+    isProMode: Boolean,
+    hasAutoClickFast: Boolean,
+    isAutoClickEnabled: Boolean,
+    isVoiceEnabled: Boolean,
+    isOverlayEnabled: Boolean,
     pulseScaleProvider: () -> Float,
     onToggle: () -> Unit,
-    onFixService: () -> Unit
+    onFixService: () -> Unit,
+    onToggleAutoClick: () -> Unit,
+    onToggleVoice: () -> Unit,
+    onToggleOverlay: () -> Unit,
+    onLaunchRapido: () -> Unit
 ) {
     val context = LocalContext.current
     val activeColor = PrimaryEmerald
@@ -570,20 +712,31 @@ private fun MasterToggleCard(
     val cardBgColor by animateColorAsState(
         targetValue = when {
             !isServiceRunningInSystem -> Color(0xFF231318)
-            isAutoAcceptEnabled -> Color(0xFF0E251F)
-            else -> Color(0xFF241D11)
+            isAutoAcceptEnabled -> Color(0xFF0D2620)
+            else -> Color(0xFF211B11)
         },
         label = "cardBgColor"
     )
 
     val borderColor by animateColorAsState(
         targetValue = when {
-            !isServiceRunningInSystem -> disabledColor.copy(alpha = 0.6f)
-            isAutoAcceptEnabled -> activeColor.copy(alpha = 0.7f)
-            else -> pausedColor.copy(alpha = 0.6f)
+            !isServiceRunningInSystem -> disabledColor.copy(alpha = 0.65f)
+            isAutoAcceptEnabled -> activeColor.copy(alpha = 0.75f)
+            else -> pausedColor.copy(alpha = 0.65f)
         },
         label = "borderColor"
     )
+
+    val speedTierLabel = when {
+        !isAutoClickEnabled -> "VOICE ONLY"
+        isProMode || hasAutoClickFast -> "PRO 300-800ms"
+        else -> "FREE 1-2s"
+    }
+    val speedTierColor = when {
+        !isAutoClickEnabled -> BlueAccent
+        isProMode || hasAutoClickFast -> PrimaryEmerald
+        else -> AmberBright
+    }
 
     val statusSpeech = when {
         !isServiceRunningInSystem -> "Abhi permission baaki hai. Neeche laal button dabakar Order Master ki permission ON karein."
@@ -598,7 +751,7 @@ private fun MasterToggleCard(
         shape = RoundedCornerShape(24.dp),
         colors = CardDefaults.cardColors(containerColor = DarkSurface),
         border = CardDefaults.outlinedCardBorder().copy(
-            brush = Brush.horizontalGradient(listOf(borderColor, borderColor.copy(alpha = 0.25f))),
+            brush = Brush.horizontalGradient(listOf(borderColor, borderColor.copy(alpha = 0.22f))),
             width = 1.75.dp
         ),
         elevation = CardDefaults.cardElevation(defaultElevation = 4.dp)
@@ -608,16 +761,13 @@ private fun MasterToggleCard(
                 .fillMaxWidth()
                 .background(
                     Brush.verticalGradient(
-                        listOf(
-                            cardBgColor,
-                            DarkSurface
-                        )
+                        listOf(cardBgColor, DarkSurface)
                     )
                 )
-                .padding(18.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Header Row: Status Badge, Voice Button & Large Switch
+            // Header Row: Pulsing Status Dot + Title + Speed Badge + Voice + Switch
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -628,7 +778,6 @@ private fun MasterToggleCard(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier.weight(1f)
                 ) {
-                    // Pulsing Status Dot
                     Box(
                         modifier = Modifier
                             .size(16.dp)
@@ -647,21 +796,33 @@ private fun MasterToggleCard(
                             )
                     )
 
-                    Column {
-                        Text(
-                            text = "AUTO RIDE HELPER",
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontWeight = FontWeight.Bold,
-                                letterSpacing = 0.8.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = "ENGINE",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = FontWeight.ExtraBold,
+                                    letterSpacing = 0.9.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             )
-                        )
+                            CockpitStatusPill(
+                                text = speedTierLabel,
+                                color = speedTierColor
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(2.dp))
                         Text(
                             text = when {
                                 !isServiceRunningInSystem -> "PERMISSION BAAKI HAI"
-                                isAutoAcceptEnabled -> "CHALU HAI • Ride Check Ho Rahi Hai"
+                                isAutoAcceptEnabled -> "CHALU HAI • Live Scan"
                                 else -> "ABHI BAND HAI"
                             },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                             style = MaterialTheme.typography.titleMedium.copy(
                                 fontWeight = FontWeight.ExtraBold,
                                 color = when {
@@ -691,7 +852,6 @@ private fun MasterToggleCard(
                         )
                     }
 
-                    // Tactile Master Switch
                     Switch(
                         checked = isAutoAcceptEnabled && isServiceRunningInSystem,
                         onCheckedChange = { onToggle() },
@@ -706,11 +866,12 @@ private fun MasterToggleCard(
                 }
             }
 
-            // Description or Alert Banner
+            // Alert or Status Summary
             if (!isServiceRunningInSystem) {
                 Surface(
                     shape = RoundedCornerShape(12.dp),
-                    color = disabledColor.copy(alpha = 0.1f),
+                    color = disabledColor.copy(alpha = 0.12f),
+                    border = BorderStroke(1.dp, disabledColor.copy(alpha = 0.35f)),
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 48.dp)
@@ -739,92 +900,288 @@ private fun MasterToggleCard(
                     }
                 }
             } else {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(
-                        text = if (isAutoAcceptEnabled)
-                            "Rapido par aane wali har ride aapke rules se check ho rahi hai."
-                        else
-                            "Auto-Accept ruka hua hai. Shuru karne ke liye neeche button dabayein.",
-                        style = MaterialTheme.typography.bodySmall.copy(
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        ),
-                        modifier = Modifier.weight(1f)
+                Text(
+                    text = if (isAutoAcceptEnabled)
+                        "Rapido par aane wali har ride aapke active filters aur mode ke hisaab se check ho rahi hai."
+                    else
+                        "Auto-Accept abhi paused hai. Shuru karne ke liye neeche button dabayein.",
+                    style = MaterialTheme.typography.bodySmall.copy(
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Surface(
-                        shape = RoundedCornerShape(20.dp),
-                        color = (if (isAutomationActive) activeColor else pausedColor).copy(alpha = 0.15f)
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                )
+            }
+
+            // 1-Tap Quick Control Pills (Auto-Click, Voice Alert, Bubble Overlay)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                QuickControlPill(
+                    label = if (isAutoClickEnabled) "Auto-Click" else "Voice-Only",
+                    active = isAutoClickEnabled,
+                    activeColor = PrimaryEmerald,
+                    icon = if (isAutoClickEnabled) Icons.Default.TouchApp else Icons.Default.RecordVoiceOver,
+                    onClick = onToggleAutoClick,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("home_quick_autoclick_pill")
+                )
+                QuickControlPill(
+                    label = if (isVoiceEnabled) "Voice ON" else "Voice OFF",
+                    active = isVoiceEnabled,
+                    activeColor = BlueAccent,
+                    icon = Icons.Default.VolumeUp,
+                    onClick = onToggleVoice,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("home_quick_voice_pill")
+                )
+                QuickControlPill(
+                    label = if (isOverlayEnabled) "Bubble ON" else "Bubble OFF",
+                    active = isOverlayEnabled,
+                    activeColor = AmberBright,
+                    icon = Icons.Default.Layers,
+                    onClick = onToggleOverlay,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("home_quick_overlay_pill")
+                )
+            }
+
+            // Primary Action Row: Start/Pause Engine + Open Rapido Captain
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Button(
+                    onClick = {
+                        if (!isServiceRunningInSystem) onFixService() else onToggle()
+                    },
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = when {
+                            !isServiceRunningInSystem -> disabledColor
+                            isAutoAcceptEnabled -> DarkElevatedSurface
+                            else -> activeColor
+                        },
+                        contentColor = when {
+                            !isServiceRunningInSystem -> Color.White
+                            isAutoAcceptEnabled -> MaterialTheme.colorScheme.onSurface
+                            else -> Color.Black
+                        }
+                    ),
+                    border = if (isServiceRunningInSystem && isAutoAcceptEnabled) {
+                        BorderStroke(1.dp, SurfaceStroke)
+                    } else null,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
+                    modifier = Modifier
+                        .weight(1.35f)
+                        .heightIn(min = 52.dp)
+                        .testTag("master_toggle_action_button")
+                ) {
+                    Icon(
+                        imageVector = when {
+                            !isServiceRunningInSystem -> Icons.Default.Security
+                            isAutoAcceptEnabled -> Icons.Default.PauseCircle
+                            else -> Icons.Default.PlayArrow
+                        },
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = when {
+                            !isServiceRunningInSystem -> "Fix Permission"
+                            isAutoAcceptEnabled -> "Pause Engine"
+                            else -> "START ENGINE"
+                        },
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.ExtraBold)
+                    )
+                }
+
+                FilledTonalButton(
+                    onClick = onLaunchRapido,
+                    shape = RoundedCornerShape(14.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 52.dp)
+                        .testTag("home_open_rapido_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.DirectionsCar,
+                        contentDescription = null,
+                        tint = PrimaryEmerald,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "Open Rapido",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun QuickControlPill(
+    label: String,
+    active: Boolean,
+    activeColor: Color,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = if (active) activeColor.copy(alpha = 0.14f) else CardGlassSurface,
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (active) activeColor.copy(alpha = 0.55f) else SurfaceStroke.copy(alpha = 0.8f)
+        ),
+        modifier = modifier
+            .heightIn(min = 48.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = if (active) activeColor else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(15.dp)
+            )
+            Spacer(modifier = Modifier.width(4.dp))
+            Text(
+                text = label,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 11.sp,
+                    color = if (active) activeColor else MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            )
+        }
+    }
+}
+
+@Composable
+private fun ActiveRulesSnapshotCard(
+    settingsState: com.example.SettingsState,
+    activeSmartMode: AppSettings.SmartMode,
+    onOpenFilters: () -> Unit
+) {
+    val modeTitle = when (activeSmartMode) {
+        AppSettings.SmartMode.SAFE -> "Safe Mode"
+        AppSettings.SmartMode.ZYADA_KAMAI -> "Zyada Kamai"
+        AppSettings.SmartMode.CUSTOM -> "Custom Rules"
+    }
+
+    val ruleChips = remember(settingsState) {
+        buildList {
+            if (settingsState.isMinFareEnabled) add("Min ₹${settingsState.minFare.toInt()}")
+            if (settingsState.isMaxFareEnabled) add("Max ₹${settingsState.maxFare.toInt()}")
+            if (settingsState.isMaxPickupDistanceEnabled) {
+                add("Pickup ≤ ${String.format(Locale.US, "%.1f", settingsState.maxPickupDistance)}km")
+            }
+            if (settingsState.isMaxDropDistanceEnabled) {
+                add("Drop ≤ ${String.format(Locale.US, "%.1f", settingsState.maxDropDistance)}km")
+            }
+            if (settingsState.isMinPerKmRateEnabled) {
+                add("₹${settingsState.minPerKmRate.toInt()}/km+")
+            }
+            if (settingsState.isDestinationBlacklistEnabled && settingsState.blockedLocations.isNotEmpty()) {
+                add("${settingsState.blockedLocations.size} Blocked")
+            }
+        }
+    }
+
+    CockpitSurfaceCard(
+        onClick = onOpenFilters,
+        borderColor = PrimaryEmerald.copy(alpha = 0.35f),
+        modifier = Modifier.testTag("home_active_rules_snapshot_card")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Tune,
+                        contentDescription = null,
+                        tint = PrimaryEmerald,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = modeTitle,
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                CockpitStatusPill(
+                    text = if (ruleChips.isEmpty()) "ALL RIDES PASS" else "${ruleChips.size} ACTIVE",
+                    color = if (ruleChips.isEmpty()) AmberBright else PrimaryEmerald
+                )
+            }
+
+            if (ruleChips.isEmpty()) {
+                Text(
+                    text = "Koi strict filter active nahi hai — pasand ki filters lagane ke liye tap karein.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            } else {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    ruleChips.forEach { chipLabel ->
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = DarkElevatedSurface,
+                            border = BorderStroke(1.dp, SurfaceStroke)
                         ) {
-                            Icon(
-                                imageVector = if (isAutomationActive) Icons.Default.FlashOn else Icons.Default.PauseCircle,
-                                contentDescription = null,
-                                tint = if (isAutomationActive) activeColor else pausedColor,
-                                modifier = Modifier.size(14.dp)
-                            )
                             Text(
-                                text = if (isAutomationActive) "CHALU" else "BAND",
+                                text = chipLabel,
+                                maxLines = 1,
+                                softWrap = false,
                                 style = MaterialTheme.typography.labelSmall.copy(
                                     fontWeight = FontWeight.Bold,
-                                    color = if (isAutomationActive) activeColor else pausedColor
-                                )
+                                    color = MaterialTheme.colorScheme.onSurface
+                                ),
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
                             )
                         }
                     }
                 }
-            }
-
-            // Large 52dp+ 1-Tap Action Button for effortless operation
-            Button(
-                onClick = {
-                    if (!isServiceRunningInSystem) onFixService() else onToggle()
-                },
-                shape = RoundedCornerShape(14.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = when {
-                        !isServiceRunningInSystem -> disabledColor
-                        isAutoAcceptEnabled -> MaterialTheme.colorScheme.surfaceVariant
-                        else -> activeColor
-                    },
-                    contentColor = when {
-                        !isServiceRunningInSystem -> Color.White
-                        isAutoAcceptEnabled -> MaterialTheme.colorScheme.onSurface
-                        else -> Color.Black
-                    }
-                ),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 52.dp)
-                    .testTag("master_toggle_action_button")
-            ) {
-                Icon(
-                    imageVector = when {
-                        !isServiceRunningInSystem -> Icons.Default.Security
-                        isAutoAcceptEnabled -> Icons.Default.PauseCircle
-                        else -> Icons.Default.PlayArrow
-                    },
-                    contentDescription = null,
-                    modifier = Modifier.size(20.dp)
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = when {
-                        !isServiceRunningInSystem -> "Permission ON Karein"
-                        isAutoAcceptEnabled -> "Band Karein"
-                        else -> "CHALU KAREIN"
-                    },
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.ExtraBold)
-                )
             }
         }
     }
@@ -1882,36 +2239,3 @@ private fun HomePendingVerificationCard(
         }
     }
 }
-
-@Composable
-private fun HomeSectionLabel(
-    title: String,
-    modifier: Modifier = Modifier
-) {
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(top = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        Box(
-            modifier = Modifier
-                .width(3.dp)
-                .height(12.dp)
-                .clip(RoundedCornerShape(2.dp))
-                .background(PrimaryEmerald)
-        )
-        Text(
-            text = title,
-            style = MaterialTheme.typography.labelSmall.copy(
-                fontWeight = FontWeight.ExtraBold,
-                letterSpacing = 1.1.sp,
-                fontSize = 10.5.sp
-            ),
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-    }
-}
-
-

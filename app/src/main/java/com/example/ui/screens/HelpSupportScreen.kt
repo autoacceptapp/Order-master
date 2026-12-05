@@ -106,9 +106,13 @@ import com.example.support.SupportConstants
 import com.example.support.SupportTicketItem
 import com.example.support.SupportViewModel
 import com.example.support.UtrDiagnosticSummary
+import com.example.ui.components.CockpitSectionHeader
+import com.example.ui.components.CockpitStatusPill
 import com.example.ui.theme.AmberAccent
 import com.example.ui.theme.AmberBright
+import com.example.ui.theme.DarkSurface
 import com.example.ui.theme.PrimaryEmerald
+import com.example.ui.theme.SurfaceStroke
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -174,11 +178,12 @@ fun HelpSupportScreen(
     ) {
         // 1. Privacy-Safe Help Header Banner
         item {
-            ElevatedCard(
+            Card(
                 shape = RoundedCornerShape(20.dp),
-                colors = CardDefaults.elevatedCardColors(
-                    containerColor = MaterialTheme.colorScheme.surface
+                colors = CardDefaults.cardColors(
+                    containerColor = DarkSurface
                 ),
+                border = BorderStroke(1.dp, PrimaryEmerald.copy(alpha = 0.4f)),
                 elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -190,7 +195,7 @@ fun HelpSupportScreen(
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Surface(
-                        shape = CircleShape,
+                        shape = RoundedCornerShape(12.dp),
                         color = PrimaryEmerald.copy(alpha = 0.14f),
                         modifier = Modifier.size(46.dp)
                     ) {
@@ -224,8 +229,8 @@ fun HelpSupportScreen(
         item {
             Card(
                 shape = RoundedCornerShape(18.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = CardDefaults.outlinedCardBorder(),
+                colors = CardDefaults.cardColors(containerColor = DarkSurface),
+                border = BorderStroke(1.dp, SurfaceStroke),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(
@@ -477,32 +482,16 @@ fun HelpSupportScreen(
 
         // 5. Real-Time "Mere Support Tickets" Section
         item {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = "Mere Support Tickets",
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                    color = MaterialTheme.colorScheme.onBackground
-                )
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = (if (uiState.canSubmitMoreTickets) PrimaryEmerald else AmberAccent).copy(alpha = 0.14f)
-                ) {
-                    Text(
+            CockpitSectionHeader(
+                title = "MERE SUPPORT TICKETS",
+                modifier = Modifier.padding(top = 6.dp),
+                trailing = {
+                    CockpitStatusPill(
                         text = "${uiState.activeTicketCount}/${SupportConstants.MAX_ACTIVE_TICKETS} Active",
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontWeight = FontWeight.Bold,
-                            color = if (uiState.canSubmitMoreTickets) PrimaryEmerald else AmberAccent
-                        ),
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        color = if (uiState.canSubmitMoreTickets) PrimaryEmerald else AmberAccent
                     )
                 }
-            }
+            )
         }
 
         if (uiState.isLoadingTickets) {

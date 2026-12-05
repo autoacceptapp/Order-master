@@ -124,13 +124,13 @@ private fun LanguageSelectionView(
             horizontalAlignment = Alignment.CenterHorizontally,
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 24.dp, vertical = 20.dp)
+                .padding(horizontal = 24.dp, vertical = 18.dp)
         ) {
             Surface(
-                shape = CircleShape,
+                shape = RoundedCornerShape(22.dp),
                 color = DarkElevatedSurface,
                 border = BorderStroke(1.5.dp, PrimaryEmerald.copy(alpha = 0.45f)),
-                modifier = Modifier.size(68.dp)
+                modifier = Modifier.size(64.dp)
             ) {
                 Box(
                     contentAlignment = Alignment.Center,
@@ -144,7 +144,7 @@ private fun LanguageSelectionView(
                         imageVector = Icons.Default.Language,
                         contentDescription = "Language Selector",
                         tint = PrimaryEmerald,
-                        modifier = Modifier.size(34.dp)
+                        modifier = Modifier.size(30.dp)
                     )
                 }
             }
@@ -154,7 +154,7 @@ private fun LanguageSelectionView(
             Text(
                 text = "ORDER MASTER",
                 style = MaterialTheme.typography.labelLarge.copy(
-                    fontWeight = FontWeight.Bold,
+                    fontWeight = FontWeight.ExtraBold,
                     letterSpacing = 2.sp
                 ),
                 color = MaterialTheme.colorScheme.primary
@@ -174,7 +174,7 @@ private fun LanguageSelectionView(
             Spacer(modifier = Modifier.height(6.dp))
 
             Text(
-                text = "Ride aane par aawaz me bolne aur padhne ke liye bhasha chunein",
+                text = "Voice alerts aur app interface ke liye apni pasand ki bhasha chunein",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center
@@ -223,41 +223,41 @@ private fun LanguageSelectionView(
                         .fillMaxWidth()
                         .padding(horizontal = 20.dp, vertical = 16.dp)
                 ) {
-                val selectedLangObj = AppSettings.SUPPORTED_LANGUAGES.find { it.code == selectedLanguageCode }
-                val labelText = if (selectedLanguageCode == "en") {
-                    "Continue in English"
-                } else {
-                    "${selectedLangObj?.nativeName ?: "English"} में आगे बढ़ें"
-                }
+                    val selectedLangObj = AppSettings.SUPPORTED_LANGUAGES.find { it.code == selectedLanguageCode }
+                    val labelText = if (selectedLanguageCode == "en") {
+                        "Continue in English"
+                    } else {
+                        "${selectedLangObj?.nativeName ?: "English"} में आगे बढ़ें"
+                    }
 
-                Button(
-                    onClick = { onLanguageSelected(selectedLanguageCode) },
-                    shape = RoundedCornerShape(16.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.primary,
-                        contentColor = MaterialTheme.colorScheme.onPrimary
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 56.dp)
-                        .testTag("continue_language_btn")
-                ) {
-                    Text(
-                        text = labelText,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        style = MaterialTheme.typography.titleMedium.copy(
-                            fontWeight = FontWeight.Bold
+                    Button(
+                        onClick = { onLanguageSelected(selectedLanguageCode) },
+                        shape = RoundedCornerShape(16.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 56.dp)
+                            .testTag("continue_language_btn")
+                    ) {
+                        Text(
+                            text = labelText,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.titleMedium.copy(
+                                fontWeight = FontWeight.Bold
+                            )
                         )
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.ArrowForward,
-                        contentDescription = "Continue",
-                        modifier = Modifier.size(20.dp)
-                    )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                            contentDescription = "Continue",
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
                 }
-            }
             }
         }
     }
@@ -306,15 +306,17 @@ private fun LanguageCard(
                     text = language.nativeName,
                     style = MaterialTheme.typography.titleMedium.copy(
                         fontWeight = FontWeight.Bold,
-                        fontSize = 17.sp
+                        fontSize = 16.5.sp
                     ),
                     color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
                 )
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
-                    text = language.englishName,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    text = "${language.englishName} • ${language.sampleGreeting}",
+                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
 
@@ -326,7 +328,7 @@ private fun LanguageCard(
                     width = 2.dp,
                     color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
                 ),
-                modifier = Modifier.size(24.dp)
+                modifier = Modifier.size(22.dp)
             ) {
                 AnimatedVisibility(
                     visible = isSelected,
@@ -338,7 +340,7 @@ private fun LanguageCard(
                             imageVector = Icons.Default.Check,
                             contentDescription = "Selected",
                             tint = MaterialTheme.colorScheme.onPrimary,
-                            modifier = Modifier.size(14.dp)
+                            modifier = Modifier.size(13.dp)
                         )
                     }
                 }
@@ -381,7 +383,7 @@ private fun LoadingSplashView(
                 color = DarkElevatedSurface,
                 border = BorderStroke(1.5.dp, PrimaryEmerald.copy(alpha = 0.45f)),
                 shadowElevation = 10.dp,
-                modifier = Modifier.size(96.dp)
+                modifier = Modifier.size(92.dp)
             ) {
                 Box(
                     contentAlignment = Alignment.Center,
@@ -395,40 +397,40 @@ private fun LoadingSplashView(
                         imageVector = Icons.Filled.DirectionsCar,
                         contentDescription = "Order Master Logo",
                         tint = PrimaryEmerald,
-                        modifier = Modifier.size(50.dp)
+                        modifier = Modifier.size(46.dp)
                     )
                 }
             }
 
-            Spacer(modifier = Modifier.height(24.dp))
+            Spacer(modifier = Modifier.height(22.dp))
 
             Text(
                 text = "ORDER MASTER",
                 style = MaterialTheme.typography.headlineSmall.copy(
                     fontWeight = FontWeight.Black,
-                    letterSpacing = 1.2.sp
+                    letterSpacing = 1.4.sp
                 ),
                 color = MaterialTheme.colorScheme.onBackground
             )
 
             Text(
-                text = "Aasan Auto Ride Helper",
+                text = "Smart Auto Ride Assistant",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
 
-            Spacer(modifier = Modifier.height(36.dp))
+            Spacer(modifier = Modifier.height(34.dp))
 
             CircularProgressIndicator(
                 color = MaterialTheme.colorScheme.primary,
                 strokeWidth = 3.dp,
-                modifier = Modifier.size(36.dp)
+                modifier = Modifier.size(34.dp)
             )
 
             Spacer(modifier = Modifier.height(16.dp))
 
             Text(
-                text = "App Taiyaar Ho Raha Hai...",
+                text = "Loading Your Cockpit...",
                 style = MaterialTheme.typography.titleMedium.copy(
                     fontWeight = FontWeight.SemiBold
                 ),
@@ -438,7 +440,7 @@ private fun LoadingSplashView(
             Spacer(modifier = Modifier.height(6.dp))
 
             Text(
-                text = "Aapka account aur filters load ho rahe hain",
+                text = "Syncing account, pass & ride filters",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f)
             )
