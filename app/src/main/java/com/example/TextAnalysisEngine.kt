@@ -135,6 +135,13 @@ object TextAnalysisEngine {
         return amount in MIN_RAPIDO_FARE..MAX_RAPIDO_FARE
     }
 
+    private val UNICODE_WHITESPACE_REGEX = Regex("""[\u00A0\u2007\u2009\u202F\uFEFF]""")
+
+    fun normalizeUnicodeWhitespace(text: String): String {
+        if (text.isEmpty()) return text
+        return UNICODE_WHITESPACE_REGEX.replace(text, " ")
+    }
+
     // Target regex: Extracts currency numbers with ₹, \u20B9, \u20A8, Rs., or INR in prefix or suffix format (2 to 4 digits, ₹20 to ₹2000)
     val fareRegex = Regex(
         """(?:(?:[₹\u20B9\u20A8]|INR|Rs\.?)\s*(\d{2,4}(?:\.\d{1,2})?)|(\d{2,4}(?:\.\d{1,2})?)\s*(?:[₹\u20B9\u20A8]|INR|Rs\.?|/-))(?!\d)""",
@@ -641,8 +648,9 @@ object TextAnalysisEngine {
      * are never double-counted.
      */
     fun extractCurrencies(text: String): Pair<Double?, List<Double>> {
-        // Strip tip-badge noise (e.g., "Customer added ₹10.0 extra") and timestamps (e.g., 12:30 PM)
-        val withoutTipNoise = stripTipBadgeNoise(text)
+        // Normalize Unicode non-breaking/thin spaces (e.g. "₹\u00A055") and strip tip-badge noise & timestamps
+        val normalizedInput = normalizeUnicodeWhitespace(text)
+        val withoutTipNoise = stripTipBadgeNoise(normalizedInput)
         val cleanText = withoutTipNoise.replace(Regex("""\b\d{1,2}:\d{2}(?::\d{2})?\s*(?:am|pm)?\b""", RegexOption.IGNORE_CASE), " ")
         val breakdown = mutableListOf<Double>()
         val matchedCurrencyRanges = mutableListOf<IntRange>()
@@ -773,11 +781,12 @@ object TextAnalysisEngine {
      * Accurately converts meters to kilometers (e.g. "500 m" -> 0.5 km).
      */
     fun extractRideDistances(text: String): Pair<Double?, Double?> {
+        val normalizedText = normalizeUnicodeWhitespace(text)
         var pickup: Double? = null
         var drop: Double? = null
 
         // 1. Check for labeled pickup
-        val pickupMatch = pickupLabelFirstRegex.find(text) ?: pickupDistanceFirstRegex.find(text)
+        val pickupMatch = pickupLabelFirstRegex.find(normalizedText) ?: pickupDistanceFirstRegex.find(normalizedText)
         if (pickupMatch != null) {
             val rawNum = pickupMatch.groups[1]?.value?.toDoubleOrNull()
             val unit = pickupMatch.groups[2]?.value?.lowercase(Locale.ROOT) ?: "km"
@@ -787,7 +796,7 @@ object TextAnalysisEngine {
         }
 
         // 2. Check for labeled drop/trip
-        val dropMatch = dropLabelFirstRegex.find(text) ?: dropDistanceFirstRegex.find(text)
+        val dropMatch = dropLabelFirstRegex.find(normalizedText) ?: dropDistanceFirstRegex.find(normalizedText)
         if (dropMatch != null) {
             val rawNum = dropMatch.groups[1]?.value?.toDoubleOrNull()
             val unit = dropMatch.groups[2]?.value?.lowercase(Locale.ROOT) ?: "km"
@@ -798,7 +807,7 @@ object TextAnalysisEngine {
 
         // 3. Fallback: Parse sequential distances using built-in generalDistanceRegex
         if (pickup == null || drop == null) {
-            val allDistances = generalDistanceRegex.findAll(text).mapNotNull { match ->
+            val allDistances = generalDistanceRegex.findAll(normalizedText).mapNotNull { match ->
                 val num = match.groups[1]?.value?.toDoubleOrNull()
                 val unit = match.groups[2]?.value?.lowercase(Locale.ROOT) ?: "km"
                 if (num != null) {

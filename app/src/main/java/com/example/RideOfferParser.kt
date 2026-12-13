@@ -49,6 +49,10 @@ object RideOfferParser {
         Pattern.CASE_INSENSITIVE
     )
 
+    private val STANDALONE_CURRENCY_REGEX = Regex("""^(?:[₹\u20B9\u20A8\$]|Rs\.?|INR)$""", RegexOption.IGNORE_CASE)
+    private val STANDALONE_NUMBER_REGEX = Regex("""^\d+(?:[.,]\d{1,2})?$""")
+    private val STANDALONE_DISTANCE_UNIT_REGEX = Regex("""^(?:km|kms|kilometers?|m|meters?)$""", RegexOption.IGNORE_CASE)
+
     // Left-side mini-tab strip cutoff on Rapido's multi-order ("3 Orders") screen
     const val LEFT_SIDEBAR_WIDTH_RATIO = 0.22f
 
@@ -100,10 +104,10 @@ object RideOfferParser {
     private fun isFullWidthSingleCardBounds(bounds: Rect, screenWidthPx: Int): Boolean {
         if (bounds.isEmpty || screenWidthPx <= 0) return false
         val maxLeftX = (screenWidthPx * 0.16f).toInt()
-        val minWidthPx = (screenWidthPx * 0.72f).toInt()
+        val minWidthPx = (screenWidthPx * 0.68f).toInt()
         return bounds.left <= maxLeftX &&
             bounds.width() >= minWidthPx &&
-            bounds.height() in 100..1850
+            bounds.height() >= 100
     }
 
     private fun shouldExcludeLeftSidebarInside(
@@ -113,7 +117,13 @@ object RideOfferParser {
     ): Boolean {
         if (screenWidthPx <= 0 || bounds.isEmpty) return true
         if (isAggregateCollectionContainer(node) || hasChildCardViews(node)) return true
-        return !isFullWidthSingleCardBounds(bounds, screenWidthPx)
+        if (isFullWidthSingleCardBounds(bounds, screenWidthPx)) return false
+        // Isolated right-pane card on multi-order ("3 Orders") screens already sits to the right
+        // of the left mini-tab strip; never drop its own left-aligned fare/distance nodes.
+        val startsRightOfSidebar = bounds.left >= (screenWidthPx * 0.14f).toInt() &&
+            bounds.width() >= (screenWidthPx * 0.50f).toInt()
+        if (startsRightOfSidebar) return false
+        return true
     }
 
     fun isSeeMoreOrdersText(text: String): Boolean {
@@ -248,7 +258,7 @@ object RideOfferParser {
         queue.add(AccessibilityNodeInfo.obtain(root))
 
         val startTime = System.currentTimeMillis()
-        val timeoutMs = 200L
+        val timeoutMs = 350L
 
         try {
             while (queue.isNotEmpty()) {
@@ -366,7 +376,7 @@ object RideOfferParser {
 
         val selectedContainers = mutableListOf<AccessibilityNodeInfo>()
         val seenBoundsKeys = mutableSetOf<String>()
-        val maxAncestorLevels = 18
+        val maxAncestorLevels = 20
 
         try {
             for (acceptNode in acceptNodes) {
@@ -454,7 +464,7 @@ object RideOfferParser {
         queue.add(AccessibilityNodeInfo.obtain(root))
 
         val startTime = System.currentTimeMillis()
-        val timeoutMs = RapidoAccessibilityService.MAX_TRAVERSAL_TIMEOUT_MS
+        val timeoutMs = maxOf(250L, RapidoAccessibilityService.MAX_TRAVERSAL_TIMEOUT_MS)
 
         try {
             while (queue.isNotEmpty()) {
@@ -521,7 +531,7 @@ object RideOfferParser {
 
         var count = 0
         val startTime = System.currentTimeMillis()
-        val timeoutMs = 100L // Increased from 45L to 100L to prevent miscounting multi-order containers
+        val timeoutMs = 150L
 
         try {
             while (queue.isNotEmpty()) {
@@ -612,6 +622,49 @@ object RideOfferParser {
     }
 
     /**
+     * Returns true if any direct child of [node] is a scrollable/collection container
+     * (e.g., Compose LazyColumn, RecyclerView) OR already encloses the full single card
+     * (1 Accept action + fare), indicating [node] is an outer screen/dialog wrapper rather
+     * than the isolated card itself.
+     */
+    private fun hasChildCollectionOrSingleCard(
+        node: AccessibilityNodeInfo,
+        screenWidthPx: Int
+    ): Boolean {
+        val childCount = node.childCount
+        for (i in 0 until childCount) {
+            val child = node.getChild(i) ?: continue
+            try {
+                if (isAggregateCollectionContainer(child)) {
+                    return true
+                }
+                if (child.childCount >= 2) {
+                    val childBounds = Rect()
+                    child.getBoundsInScreen(childBounds)
+                    if (screenWidthPx > 0 && isLeftSidebarNode(childBounds, screenWidthPx)) {
+                        continue
+                    }
+                    if (!childBounds.isEmpty && childBounds.width() > 250 && childBounds.height() >= 100) {
+                        val childExcludeSidebar = shouldExcludeLeftSidebarInside(child, childBounds, screenWidthPx)
+                        val childAccepts = countAcceptNodesInSubtree(
+                            child,
+                            maxCount = 2,
+                            screenWidthPx = screenWidthPx,
+                            excludeLeftSidebar = childExcludeSidebar
+                        )
+                        if (childAccepts >= 1 && containsFareInSubtree(child, screenWidthPx, excludeLeftSidebar = childExcludeSidebar)) {
+                            return true
+                        }
+                    }
+                }
+            } finally {
+                recycleNode(child)
+            }
+        }
+        return false
+    }
+
+    /**
      * Checks if a node qualifies as an individual order card container.
      * Enforces strict layout boundary isolation so containers of multiple cards are never merged
      * and left-side mini-tab strips (`x < 22%` width) are excluded.
@@ -629,13 +682,22 @@ object RideOfferParser {
             return false
         }
 
+        // Fast-skip leaf nodes or tiny elements before running expensive subtree scans
+        if (node.childCount == 0) {
+            return false
+        }
+        if (!bounds.isEmpty && (bounds.width() < 200 || bounds.height() < 80)) {
+            return false
+        }
+
         // Exclude aggregate collection / scroll containers
         if (isAggregateCollectionContainer(node)) {
             return false
         }
 
-        // An outer container holding child card views must NEVER be treated as a single card container
-        if (hasChildCardViews(node)) {
+        // An outer container holding child card views or an inner scrollable collection/card wrapper
+        // must NEVER swallow its children as a single card container.
+        if (hasChildCardViews(node) || hasChildCollectionOrSingleCard(node, screenWidthPx)) {
             return false
         }
 
@@ -652,7 +714,8 @@ object RideOfferParser {
             return false
         }
 
-        // 1. Explicit Rapido Order Card Container view IDs
+        // 1. Explicit Rapido Order Card Container view IDs (must actually enclose 1 Accept action or fare,
+        //    so empty header/wrapper views matching "order_view"/"order_layout" never swallow real cards)
         val cardIdKeywords = listOf(
             "order_card",
             "ride_card",
@@ -671,7 +734,9 @@ object RideOfferParser {
             "offer_card_view"
         )
         if (cardIdKeywords.any { viewId.contains(it) }) {
-            return true
+            if (acceptCount == 1 || containsFareInSubtree(node, screenWidthPx, excludeLeftSidebar = excludeSidebarInside)) {
+                return true
+            }
         }
 
         // 2. ClassName is a CardView or MaterialCardView with children
@@ -685,7 +750,7 @@ object RideOfferParser {
 
         // 3. Isolated ViewGroup that directly bounds exactly one Accept button and contains a Fare symbol
         if (node.childCount >= 2 && acceptCount == 1) {
-            if (bounds.width() > 250 && bounds.height() in 100..1850) {
+            if (bounds.width() > 250 && bounds.height() >= 100) {
                 if (containsFareInSubtree(node, screenWidthPx, excludeLeftSidebar = excludeSidebarInside)) {
                     return true
                 }
@@ -738,8 +803,11 @@ object RideOfferParser {
         val allNodeTexts = mutableListOf<String>()
 
         val startTime = System.currentTimeMillis()
-        val timeoutMs = 150L
+        val timeoutMs = 250L
         var fareFromStrikethroughView = false
+        var pendingCurrencyPrefix: String? = null
+        var pendingPlusPrefix = false
+        var pendingDistanceNumber: String? = null
 
         try {
             while (stack.isNotEmpty()) {
@@ -767,8 +835,8 @@ object RideOfferParser {
                         }
                     }
 
-                    val text = (node.text?.toString() ?: "").trim()
-                    val desc = (node.contentDescription?.toString() ?: "").trim()
+                    val text = TextAnalysisEngine.normalizeUnicodeWhitespace(node.text?.toString() ?: "").trim()
+                    val desc = TextAnalysisEngine.normalizeUnicodeWhitespace(node.contentDescription?.toString() ?: "").trim()
                     val viewId = (node.viewIdResourceName ?: "").lowercase(Locale.ROOT)
                     val effectiveText = if (text.isNotEmpty()) text else desc
 
@@ -777,6 +845,51 @@ object RideOfferParser {
                     val isTipNoise = TextAnalysisEngine.isTipBadgeNoise(effectiveText)
                     if (effectiveText.isNotEmpty() && !isTipNoise) {
                         allNodeTexts.add(effectiveText)
+                    }
+
+                    // Handle split Compose text nodes: e.g. "₹" + "55", "+" + "₹10" / "10", and "1.2" + "km"
+                    var mergedFareCandidate: String? = null
+                    var mergedDistanceCandidate: String? = null
+                    if (effectiveText.isNotEmpty() && !isTipNoise) {
+                        if (pendingCurrencyPrefix != null) {
+                            if (STANDALONE_NUMBER_REGEX.matches(effectiveText)) {
+                                mergedFareCandidate = if (pendingPlusPrefix) {
+                                    "+ ${pendingCurrencyPrefix}$effectiveText"
+                                } else {
+                                    "${pendingCurrencyPrefix}$effectiveText"
+                                }
+                                pendingCurrencyPrefix = null
+                                pendingPlusPrefix = false
+                            } else if (!STANDALONE_CURRENCY_REGEX.matches(effectiveText)) {
+                                pendingCurrencyPrefix = null
+                                pendingPlusPrefix = false
+                            }
+                        } else if (pendingPlusPrefix) {
+                            if (STANDALONE_CURRENCY_REGEX.matches(effectiveText)) {
+                                pendingCurrencyPrefix = effectiveText
+                            } else if (STANDALONE_NUMBER_REGEX.matches(effectiveText)) {
+                                mergedFareCandidate = "+ ₹$effectiveText"
+                                pendingPlusPrefix = false
+                            } else if (matchesFareIndicator(effectiveText)) {
+                                mergedFareCandidate = "+ $effectiveText"
+                                pendingPlusPrefix = false
+                            } else {
+                                pendingPlusPrefix = false
+                            }
+                        } else if (STANDALONE_CURRENCY_REGEX.matches(effectiveText)) {
+                            pendingCurrencyPrefix = effectiveText
+                        } else if (effectiveText == "+") {
+                            pendingPlusPrefix = true
+                        }
+
+                        if (pendingDistanceNumber != null) {
+                            if (STANDALONE_DISTANCE_UNIT_REGEX.matches(effectiveText)) {
+                                mergedDistanceCandidate = "$pendingDistanceNumber $effectiveText"
+                            }
+                            pendingDistanceNumber = null
+                        } else if (STANDALONE_NUMBER_REGEX.matches(effectiveText) && mergedFareCandidate == null) {
+                            pendingDistanceNumber = effectiveText
+                        }
                     }
 
                     // 1. Locate Accept Button strictly inside this card's bounds:
@@ -802,31 +915,33 @@ object RideOfferParser {
                         }
                     }
 
-                    // 2. Extract Fare Node (Currency symbol or fare pattern; ignores tip badge noise)
-                    if (!isTipNoise && isFareNode(effectiveText, viewId)) {
+                    // 2. Extract Fare Node (Currency symbol or fare pattern; ignores tip badge noise & bare "₹" without digits)
+                    val fareInput = mergedFareCandidate ?: effectiveText
+                    val isStandaloneBareCurrency = mergedFareCandidate == null && STANDALONE_CURRENCY_REGEX.matches(effectiveText)
+                    if (!isTipNoise && !isStandaloneBareCurrency && isFareNode(fareInput, viewId)) {
                         val isLikelyOldOrStrike = viewId.contains("strike") ||
                             viewId.contains("old") ||
                             viewId.contains("original")
                         val isExplicitPrimaryFare = viewId.contains("boost") ||
                             viewId.contains("final") ||
                             viewId.contains("total") ||
-                            effectiveText.contains("BOOST", ignoreCase = true) ||
-                            effectiveText.contains("AUTO", ignoreCase = true) ||
-                            effectiveText.contains("BIKE", ignoreCase = true) ||
-                            effectiveText.contains("CAB", ignoreCase = true) ||
-                            effectiveText.contains("PARCEL", ignoreCase = true)
+                            fareInput.contains("BOOST", ignoreCase = true) ||
+                            fareInput.contains("AUTO", ignoreCase = true) ||
+                            fareInput.contains("BIKE", ignoreCase = true) ||
+                            fareInput.contains("CAB", ignoreCase = true) ||
+                            fareInput.contains("PARCEL", ignoreCase = true)
 
-                        if (fareText.isEmpty() || !matchesFareIndicator(fareText)) {
-                            fareText = effectiveText
+                        if (fareText.isEmpty() || !matchesFareIndicator(fareText) || extractFareValue(fareText).first == null) {
+                            fareText = fareInput
                             fareFromStrikethroughView = isLikelyOldOrStrike
-                        } else if (effectiveText.startsWith("+") && !fareText.contains(effectiveText) && !fareText.contains("+")) {
+                        } else if (fareInput.startsWith("+") && !fareText.contains(fareInput) && !fareText.contains("+")) {
                             // Complementary bonus/tip within the same card boundary (e.g., "₹55" + "+ ₹10")
-                            fareText = "$fareText $effectiveText"
+                            fareText = "$fareText $fareInput"
                         } else if (!fareText.startsWith("+") && !isLikelyOldOrStrike &&
                             (fareFromStrikethroughView || isExplicitPrimaryFare) &&
-                            matchesFareIndicator(effectiveText)
+                            matchesFareIndicator(fareInput)
                         ) {
-                            fareText = effectiveText
+                            fareText = fareInput
                             fareFromStrikethroughView = false
                         }
                     }
@@ -841,10 +956,13 @@ object RideOfferParser {
                         dropText = effectiveText
                     }
 
-                    // 5. Track standalone distance strings for positional assignment
-                    if (!isTipNoise && matchesDistancePattern(effectiveText) && !isFareNode(effectiveText, viewId)) {
-                        if (!candidateDistanceTexts.contains(effectiveText)) {
-                            candidateDistanceTexts.add(effectiveText)
+                    // 5. Track standalone distance strings (including split "1.2" + "km") for positional assignment
+                    val distanceCandidate = mergedDistanceCandidate ?: effectiveText
+                    if (!isTipNoise && matchesDistancePattern(distanceCandidate) &&
+                        (mergedDistanceCandidate != null || !isFareNode(distanceCandidate, viewId))
+                    ) {
+                        if (!candidateDistanceTexts.contains(distanceCandidate)) {
+                            candidateDistanceTexts.add(distanceCandidate)
                         }
                     }
 
@@ -964,13 +1082,15 @@ object RideOfferParser {
     // =========================================================================================
 
     private fun matchesFareIndicator(text: String): Boolean {
-        if (text.isEmpty() || TextAnalysisEngine.isTipBadgeNoise(text)) return false
-        return CURRENCY_SYMBOL_PATTERN.matcher(text).find()
+        val normalized = TextAnalysisEngine.normalizeUnicodeWhitespace(text)
+        if (normalized.isEmpty() || TextAnalysisEngine.isTipBadgeNoise(normalized)) return false
+        return CURRENCY_SYMBOL_PATTERN.matcher(normalized).find()
     }
 
     private fun matchesDistancePattern(text: String): Boolean {
-        if (text.isEmpty()) return false
-        return DISTANCE_PATTERN.matcher(text).find()
+        val normalized = TextAnalysisEngine.normalizeUnicodeWhitespace(text)
+        if (normalized.isEmpty()) return false
+        return DISTANCE_PATTERN.matcher(normalized).find()
     }
 
     fun isFareNode(text: String, viewId: String): Boolean {
@@ -1021,8 +1141,9 @@ object RideOfferParser {
     }
 
     fun extractDistanceValue(distanceText: String): Double? {
-        if (distanceText.isEmpty()) return null
-        val matcher = DISTANCE_PATTERN.matcher(distanceText)
+        val normalized = TextAnalysisEngine.normalizeUnicodeWhitespace(distanceText)
+        if (normalized.isEmpty()) return null
+        val matcher = DISTANCE_PATTERN.matcher(normalized)
         if (matcher.find()) {
             val numStr = matcher.group(1)?.replace(",", ".") ?: return null
             val unit = matcher.group(2)?.lowercase(Locale.ROOT) ?: "km"
@@ -1052,10 +1173,10 @@ object RideOfferParser {
         val maxBtnHeight = maxOf(400, (120f * density).toInt())
         if (bounds.height() > maxBtnHeight) return true
         if (!cardBounds.isEmpty) {
-            if (bounds.height() > cardBounds.height() * 0.45f) return true
+            if (bounds.height() > cardBounds.height() * 0.55f) return true
             val cardArea = cardBounds.width().toLong() * cardBounds.height()
             val nodeArea = bounds.width().toLong() * bounds.height()
-            if (cardArea > 0 && nodeArea > (cardArea * 0.70)) return true
+            if (cardArea > 0 && nodeArea > (cardArea * 0.65)) return true
         }
         return false
     }
@@ -1159,7 +1280,7 @@ object RideOfferParser {
         queue.add(AccessibilityNodeInfo.obtain(root))
 
         val startTime = System.currentTimeMillis()
-        val timeoutMs = 80L
+        val timeoutMs = 150L
         var textFallbackCandidate: AccessibilityNodeInfo? = null
 
         try {
@@ -1222,7 +1343,7 @@ object RideOfferParser {
         queue.add(AccessibilityNodeInfo.obtain(root))
 
         val startTime = System.currentTimeMillis()
-        val timeoutMs = 80L
+        val timeoutMs = 150L
 
         while (queue.isNotEmpty()) {
             if (System.currentTimeMillis() - startTime > timeoutMs) {
@@ -1274,7 +1395,9 @@ object RideOfferParser {
         queue.add(AccessibilityNodeInfo.obtain(root))
 
         val startTime = System.currentTimeMillis()
-        val timeoutMs = 80L
+        val timeoutMs = 150L
+        var sawStandaloneNumber = false
+        var sawStandaloneDistanceUnit = false
 
         try {
             while (queue.isNotEmpty()) {
@@ -1290,8 +1413,8 @@ object RideOfferParser {
                             continue
                         }
                     }
-                    val text = node.text?.toString() ?: ""
-                    val desc = node.contentDescription?.toString() ?: ""
+                    val text = TextAnalysisEngine.normalizeUnicodeWhitespace(node.text?.toString() ?: "").trim()
+                    val desc = TextAnalysisEngine.normalizeUnicodeWhitespace(node.contentDescription?.toString() ?: "").trim()
                     val viewId = (node.viewIdResourceName ?: "").lowercase(Locale.ROOT)
 
                     val hasDistText = (!TextAnalysisEngine.isTipBadgeNoise(text) && matchesDistancePattern(text)) ||
@@ -1303,6 +1426,18 @@ object RideOfferParser {
 
                     if (hasDistText) {
                         return true
+                    }
+
+                    val effective = if (text.isNotEmpty()) text else desc
+                    if (effective.isNotEmpty() && !TextAnalysisEngine.isTipBadgeNoise(effective)) {
+                        if (STANDALONE_NUMBER_REGEX.matches(effective)) {
+                            sawStandaloneNumber = true
+                        } else if (STANDALONE_DISTANCE_UNIT_REGEX.matches(effective)) {
+                            sawStandaloneDistanceUnit = true
+                        }
+                        if (sawStandaloneNumber && sawStandaloneDistanceUnit) {
+                            return true
+                        }
                     }
 
                     val childCount = node.childCount

@@ -634,8 +634,8 @@ class AuditRegressionTest {
 
     @Test
     fun `accessibility traversal depth and timeout limits are updated to prevent early aborts`() {
-        assertEquals(120L, RapidoAccessibilityService.MAX_TRAVERSAL_TIMEOUT_MS)
-        assertEquals(25, RapidoAccessibilityService.MAX_TRAVERSAL_DEPTH)
+        assertEquals(250L, RapidoAccessibilityService.MAX_TRAVERSAL_TIMEOUT_MS)
+        assertEquals(30, RapidoAccessibilityService.MAX_TRAVERSAL_DEPTH)
 
         // Verify countAcceptNodesInSubtree runs safely without timing out on empty root
         val root = android.view.accessibility.AccessibilityNodeInfo.obtain()
@@ -2256,7 +2256,288 @@ class AuditRegressionTest {
             service.onDestroy()
         }
     }
+
+    @Test
+    fun `tall full-height floating popup over another app preserves left-edge fare and distances`() {
+        fun composeNode(bounds: Rect, text: String? = null, clickable: Boolean = false): AccessibilityNodeInfo {
+            @Suppress("DEPRECATION")
+            val node = AccessibilityNodeInfo.obtain()
+            node.className = "android.view.View"
+            node.packageName = RapidoAccessibilityService.TARGET_PACKAGE
+            node.viewIdResourceName = null
+            if (text != null) node.text = text
+            node.isClickable = clickable
+            node.isEnabled = true
+            node.setBoundsInScreen(bounds)
+            return node
+        }
+
+        // Full-height overlay root (0..2400px, height > 1850px) matching Xiaomi HyperOS screenshots
+        val fullHeightOverlayRoot = composeNode(Rect(0, 0, 1080, 2400))
+        val serviceTag = composeNode(Rect(54, 150, 210, 210), text = "Auto")
+        // Left-edge fare & distances well inside x <= 237px (22% of 1080px)
+        val fareNode = composeNode(Rect(54, 240, 210, 320), text = "₹55")
+        val pickupDist = composeNode(Rect(120, 390, 232, 445), text = "0.1 km")
+        val pickupAddr = composeNode(Rect(120, 450, 990, 535), text = "Crystall Mall area - Shakti Nagar")
+        val dropDist = composeNode(Rect(120, 600, 232, 655), text = "3.3 km")
+        val dropAddr = composeNode(Rect(120, 660, 990, 725), text = "Nana Mava - Cha Vala Cafe")
+        val rejectBtn = composeNode(Rect(54, 735, 185, 865), text = "-", clickable = true)
+        val acceptBtn = composeNode(Rect(225, 735, 1025, 865), text = "Accept", clickable = true)
+
+        listOf(serviceTag, fareNode, pickupDist, pickupAddr, dropDist, dropAddr, rejectBtn, acceptBtn).forEach {
+            org.robolectric.Shadows.shadowOf(fullHeightOverlayRoot).addChild(it)
+        }
+
+        val offers = RideOfferParser.parseCards(listOf(fullHeightOverlayRoot), screenWidthPx = 1080)
+        assertEquals("Tall full-height popup window must parse exactly 1 offer", 1, offers.size)
+        val offer = offers.first()
+        assertEquals("Left-edge fare ₹55 must not be stripped by 22% sidebar cutoff", 55.0, offer.totalFare!!, 0.01)
+        assertEquals("Left-edge pickup 0.1 km must not be stripped", 0.1, offer.pickupDistanceKm!!, 0.01)
+        assertEquals("Left-edge drop 3.3 km must not be stripped", 3.3, offer.dropDistanceKm!!, 0.01)
+        assertTrue("Accept button must be detected", offer.hasAcceptButton)
+        assertNotNull("Accept button node must be attached", offer.acceptButton)
+    }
+
+    @Test
+    fun `3 Orders right-pane cards preserve narrow left-aligned fares and pick correctly in Pro and Free Mode`() {
+        fun composeNode(bounds: Rect, text: String? = null, clickable: Boolean = false, viewId: String? = null): AccessibilityNodeInfo {
+            @Suppress("DEPRECATION")
+            val node = AccessibilityNodeInfo.obtain()
+            node.className = "android.view.View"
+            node.packageName = RapidoAccessibilityService.TARGET_PACKAGE
+            node.viewIdResourceName = viewId
+            if (text != null) node.text = text
+            node.isClickable = clickable
+            node.isEnabled = true
+            node.setBoundsInScreen(bounds)
+            return node
+        }
+
+        val root = composeNode(Rect(0, 0, 1080, 2400))
+
+        // Empty outer wrapper with viewId containing "order_layout" must NOT swallow child cards
+        val outerOrderLayout = composeNode(
+            bounds = Rect(0, 80, 1080, 2320),
+            viewId = "com.rapido.rider:id/order_layout"
+        )
+        val header = composeNode(Rect(40, 100, 420, 170), text = "3 Orders")
+
+        // Left mini-tab sidebar (x = 0..178px) with quick fare previews that must be ignored
+        val leftSidebar = composeNode(Rect(0, 200, 178, 1200))
+        org.robolectric.Shadows.shadowOf(leftSidebar).addChild(composeNode(Rect(20, 240, 160, 310), text = "₹999"))
+        org.robolectric.Shadows.shadowOf(leftSidebar).addChild(composeNode(Rect(20, 460, 160, 530), text = "₹888"))
+
+        // Right-pane Card 1 (top-most visible): starts at x=195px (>16% of 1080) with narrow fare x=215..320 (center < 270)
+        val card1 = composeNode(Rect(195, 220, 1055, 1020))
+        listOf(
+            composeNode(Rect(215, 250, 320, 315), text = "₹57"),
+            composeNode(Rect(220, 355, 340, 405), text = "0.6 km"),
+            composeNode(Rect(220, 495, 340, 545), text = "2.1 km"),
+            composeNode(Rect(360, 860, 1020, 980), text = "Accept", clickable = true)
+        ).forEach { org.robolectric.Shadows.shadowOf(card1).addChild(it) }
+
+        // Right-pane Card 2 (lower on screen, higher fare ₹125)
+        val card2 = composeNode(Rect(195, 1060, 1055, 1860))
+        listOf(
+            composeNode(Rect(215, 1090, 335, 1155), text = "₹125"),
+            composeNode(Rect(220, 1195, 340, 1245), text = "1.7 km"),
+            composeNode(Rect(220, 1335, 340, 1385), text = "6.4 km"),
+            composeNode(Rect(360, 1700, 1020, 1820), text = "Accept", clickable = true)
+        ).forEach { org.robolectric.Shadows.shadowOf(card2).addChild(it) }
+
+        listOf(header, leftSidebar, card1, card2).forEach {
+            org.robolectric.Shadows.shadowOf(outerOrderLayout).addChild(it)
+        }
+        org.robolectric.Shadows.shadowOf(root).addChild(outerOrderLayout)
+
+        val offers = RideOfferParser.parseCards(listOf(root), screenWidthPx = 1080)
+        assertEquals("Both right-pane cards must be parsed without being swallowed by order_layout", 2, offers.size)
+        assertEquals(listOf(57.0, 125.0), offers.map { it.totalFare }.sortedBy { it })
+
+        // Verify sidebar fares ₹999 / ₹888 were excluded
+        assertTrue(offers.none { it.totalFare == 999.0 || it.totalFare == 888.0 })
+
+        // Evaluate under Free Mode (AccessStatus.Expired) with 0 active filters -> both pass;
+        // Free Mode selects first visible card (₹57)
+        GlobalAdminManager.setBanStateForTesting(UserBanState.NotBanned)
+        LicenseManager.setLicensingForTesting(
+            passTier = null,
+            passExpiry = 0L,
+            trialClaimed = 0L,
+            trialExpiry = 0L,
+            trialUsed = true
+        )
+        LicenseManager.setFeatureLocksForTesting(unlocked = emptyMap())
+        AppSettings.setMinFareEnabled(context, false)
+        AppSettings.setMaxFareEnabled(context, false)
+        AppSettings.setMaxPickupDistanceEnabled(context, false)
+        AppSettings.setMaxDropDistanceEnabled(context, false)
+        AppSettings.setMinPerKmRateEnabled(context, false)
+        AppSettings.setDestinationBlacklistEnabled(context, false)
+        AppSettings.setAutoAcceptEnabled(context, true)
+
+        val freeEvaluated = offers.map { it to RapidoAccessibilityService.evaluateOfferWithEffectiveLicensing(context, it) }
+        assertTrue("Free Mode with 0 active filters must allow all parsed cards", freeEvaluated.all { it.second.isAccepted })
+
+        val freePick = RapidoAccessibilityService.selectCandidateOfferForMode(
+            matchingOffers = freeEvaluated,
+            isProMode = false,
+            isAutoClickSpeedUnlocked = false
+        )
+        assertEquals("Free Mode must pick top-most visible card (₹57)", 57.0, freePick.first.totalFare!!, 0.01)
+
+        // Pro Mode selects highest-fare card (₹125)
+        val proPick = RapidoAccessibilityService.selectCandidateOfferForMode(
+            matchingOffers = freeEvaluated,
+            isProMode = true,
+            isAutoClickSpeedUnlocked = false
+        )
+        assertEquals("Pro Mode must pick highest-fare card (₹125)", 125.0, proPick.first.totalFare!!, 0.01)
+    }
+
+    @Test
+    fun `NBSP whitespace and split Compose currency and distance nodes parse accurately`() {
+        // 1. NBSP / narrow-NBSP directly in TextAnalysisEngine
+        val (nbspFare, _) = TextAnalysisEngine.extractCurrencies("₹\u00A082")
+        assertEquals(82.0, nbspFare ?: 0.0, 0.01)
+        val nbspDistances = TextAnalysisEngine.extractRideDistances("1.2\u00A0km pickup\n5.4\u202Fkm drop")
+        assertEquals(1.2, nbspDistances.first ?: 0.0, 0.01)
+        assertEquals(5.4, nbspDistances.second ?: 0.0, 0.01)
+
+        // 2. Split Compose Text nodes inside a floating popup card ("₹" + "55", "+" + "10", "0.1" + "km", "3.3" + "km")
+        fun composeNode(bounds: Rect, text: String? = null, clickable: Boolean = false): AccessibilityNodeInfo {
+            @Suppress("DEPRECATION")
+            val node = AccessibilityNodeInfo.obtain()
+            node.className = "android.view.View"
+            node.packageName = RapidoAccessibilityService.TARGET_PACKAGE
+            if (text != null) node.text = text
+            node.isClickable = clickable
+            node.isEnabled = true
+            node.setBoundsInScreen(bounds)
+            return node
+        }
+
+        val popupRoot = composeNode(Rect(0, 0, 1080, 2400))
+        val card = composeNode(Rect(27, 80, 1053, 880))
+        listOf(
+            composeNode(Rect(54, 150, 95, 220), text = "₹"),
+            composeNode(Rect(96, 150, 185, 220), text = "55"),
+            composeNode(Rect(195, 150, 225, 220), text = "+"),
+            composeNode(Rect(230, 150, 310, 220), text = "10"),
+            composeNode(Rect(120, 260, 185, 310), text = "0.1"),
+            composeNode(Rect(190, 260, 250, 310), text = "km"),
+            composeNode(Rect(120, 420, 185, 470), text = "3.3"),
+            composeNode(Rect(190, 420, 250, 470), text = "km"),
+            composeNode(Rect(225, 740, 1025, 855), text = "Accept", clickable = true)
+        ).forEach { org.robolectric.Shadows.shadowOf(card).addChild(it) }
+        org.robolectric.Shadows.shadowOf(popupRoot).addChild(card)
+
+        val offers = RideOfferParser.parseCards(listOf(popupRoot), screenWidthPx = 1080)
+        assertEquals("Split Compose popup must parse 1 offer", 1, offers.size)
+        assertEquals("Split '₹' + '55' + '+' + '10' must sum to ₹65", 65.0, offers.first().totalFare!!, 0.01)
+        assertEquals("Split '0.1' + 'km' must parse pickup 0.1 km", 0.1, offers.first().pickupDistanceKm!!, 0.01)
+        assertEquals("Split '3.3' + 'km' must parse drop 3.3 km", 3.3, offers.first().dropDistanceKm!!, 0.01)
+    }
+
+    @Test
+    fun `HyperOS overlay detection and depth-14 Compose isPotentialOfferEvent succeed`() {
+        val targetPkg = RapidoAccessibilityService.TARGET_PACKAGE
+
+        // 1. Rapido node over Chrome foreground rootInActiveWindow is recognized as overlay even without TYPE_SYSTEM
+        @Suppress("DEPRECATION")
+        val chromeRoot = AccessibilityNodeInfo.obtain().apply {
+            packageName = "com.android.chrome"
+        }
+        @Suppress("DEPRECATION")
+        val rapidoPopupNode = AccessibilityNodeInfo.obtain().apply {
+            packageName = targetPkg
+            text = "Accept"
+        }
+        val hyperOsService = object : RapidoAccessibilityService() {
+            override fun getRootInActiveWindow(): AccessibilityNodeInfo? = chromeRoot
+        }
+        assertTrue(
+            "Rapido popup node while Chrome is rootInActiveWindow must be recognized as an application overlay",
+            hyperOsService.isApplicationOverlayWindow(rapidoPopupNode)
+        )
+
+        // 2. Depth-14 Compose tree with Accept passes isPotentialOfferEvent
+        @Suppress("DEPRECATION")
+        val root = AccessibilityNodeInfo.obtain().apply { packageName = targetPkg }
+        var cur = root
+        for (d in 1..13) {
+            @Suppress("DEPRECATION")
+            val next = AccessibilityNodeInfo.obtain().apply { packageName = targetPkg }
+            org.robolectric.Shadows.shadowOf(cur).addChild(next)
+            cur = next
+        }
+        @Suppress("DEPRECATION")
+        val deepAccept = AccessibilityNodeInfo.obtain().apply {
+            packageName = targetPkg
+            text = "Accept"
+            isClickable = true
+            isEnabled = true
+        }
+        org.robolectric.Shadows.shadowOf(cur).addChild(deepAccept)
+
+        @Suppress("DEPRECATION")
+        val contentEvent = AccessibilityEvent.obtain(AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED).apply {
+            packageName = targetPkg
+        }
+        val deepService = object : RapidoAccessibilityService() {
+            override fun getEventSourceNode(event: AccessibilityEvent): AccessibilityNodeInfo? = root
+        }
+        assertTrue(
+            "Accept nested at depth 14 must pass isPotentialOfferEvent",
+            deepService.isPotentialOfferEvent(contentEvent)
+        )
+
+        // 3. Null source on targetPkg TYPE_WINDOW_CONTENT_CHANGED returns true (not silently dropped)
+        val nullSourceService = object : RapidoAccessibilityService() {
+            override fun getEventSourceNode(event: AccessibilityEvent): AccessibilityNodeInfo? = null
+        }
+        assertTrue(
+            "Null source on targetPkg TYPE_WINDOW_CONTENT_CHANGED must pass isPotentialOfferEvent",
+            nullSourceService.isPotentialOfferEvent(contentEvent)
+        )
+    }
+
+    @Test
+    fun `FloatingOverlayService restores touchability via applyTouchabilityToInstance on setTemporarilyUntouchable false`() {
+        val overlayService = FloatingOverlayService()
+        val root = FrameLayout(context)
+        val params = WindowManager.LayoutParams(
+            150,
+            150,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+            PixelFormat.TRANSLUCENT
+        )
+        overlayService.overlayRoot = root
+        overlayService.windowLayoutParams = params
+        overlayService.isViewAttached = true
+        FloatingOverlayService.setActiveInstanceForTesting(overlayService)
+
+        try {
+            FloatingOverlayService.setTemporarilyUntouchable(true)
+            assertTrue(FloatingOverlayService.isTemporarilyUntouchable())
+            assertTrue(
+                "FLAG_NOT_TOUCHABLE must be set when untouchable=true",
+                (params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE) != 0
+            )
+
+            FloatingOverlayService.setTemporarilyUntouchable(false)
+            assertFalse(FloatingOverlayService.isTemporarilyUntouchable())
+            assertTrue(
+                "FLAG_NOT_TOUCHABLE must be cleared via applyTouchabilityToInstance when untouchable=false",
+                (params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE) == 0
+            )
+        } finally {
+            FloatingOverlayService.setActiveInstanceForTesting(null)
+        }
+    }
 }
+
 
 
 

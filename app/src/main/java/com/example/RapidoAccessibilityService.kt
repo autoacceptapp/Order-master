@@ -60,8 +60,8 @@ open class RapidoAccessibilityService : AccessibilityService() {
         const val DEBOUNCE_WINDOW_MS = 100L // 100ms debounce to balance ultra-fast response with frame rate stability
         const val COOLDOWN_MS = 2000L // 2 seconds delay between order acceptance
         const val REJECT_DEBOUNCE_MS = 400L // 400ms debounce after rejecting an invalid card
-        const val MAX_TRAVERSAL_TIMEOUT_MS = 120L // Increased from 45L to 120L to prevent early aborts on deeply nested Compose layouts
-        const val MAX_TRAVERSAL_DEPTH = 25       // Increased from 12 to 25 to fully traverse deeply nested Rapido hierarchies
+        const val MAX_TRAVERSAL_TIMEOUT_MS = 250L // Generous budget to avoid mid-tree aborts on deeply nested Compose layouts on budget devices
+        const val MAX_TRAVERSAL_DEPTH = 30       // Deep traversal support for Rapido Jetpack Compose hierarchies
         const val MIN_COORDINATE_TAP_INTERVAL_MS = 450L // Guard against runaway loops without blocking reject->accept or fallback retries
         const val MORE_ORDERS_EXPAND_COOLDOWN_MS = 1500L // Prevent rapid re-tapping of "See N more orders"
         const val UI_SNAPSHOT_CAPTURE_INTERVAL_MS = 2000L
@@ -610,7 +610,7 @@ open class RapidoAccessibilityService : AccessibilityService() {
         // Compiled regular expressions for resilient multi-language offer action detection.
         // Specifically tailored to match button actions without matching conversational sentences or chat messages.
         val ACCEPT_REGEX = Regex(
-            pattern = """(?i)(?:^\s*(?:accept(?:\s+(?:order|ride|request))?|auto[\s_-]*accept|confirm(?:\s+(?:order|ride))?|select|take\s*(?:the\s*)?(?:ride|order)|swipe\s*to\s*(?:accept|confirm)|go|(?:(?:राइड|ऑर्डर)\s*)?स्वीकार(?:\s*करें|ें)?|कन्फर्म(?:\s*करें)?|चुनें|चुने|राइड\s*लें|ऑर्डर\s*लें|sweekar(?:ein)?|swikar(?:ein)?|accept\s*karein|confirm\s*karein)(?:\s*[\(\[]?\d+s?[\)\]]?)?\s*$|\b(?:swipe\s*to\s*accept|auto[\s_-]*accept|accept\s*(?:order|ride|request)|take\s*ride|confirm\s*(?:order|ride)|accept\s*karein|confirm\s*karein)\b|(?:(?:राइड|ऑर्डर)\s*)?स्वीकार(?:\s*करें)?|कन्फर्म(?:\s*करें)?)"""
+            pattern = """(?i)(?:^\s*(?:accept(?:\s+(?:order|ride|request))?(?:\s+(?:for\s+)?[₹\u20B9\u20A8]\s*\d+)?|auto[\s_-]*accept|confirm(?:\s+(?:order|ride))?|select|take\s*(?:the\s*)?(?:ride|order)|(?:swipe|slide)\s*to\s*(?:accept|confirm)|go|(?:(?:राइड|ऑर्डर)\s*)?स्वीकार(?:\s*करें|ें)?|कन्फर्म(?:\s*करें)?|चुनें|चुने|राइड\s*लें|ऑर्डर\s*लें|sweekar(?:ein)?|swikar(?:ein)?|accept\s*karein|confirm\s*karein)(?:\s*[\(\[]?\d+s?[\)\]]?)?\s*$|\b(?:(?:swipe|slide)\s*to\s*accept|auto[\s_-]*accept|accept\s*(?:order|ride|request)|take\s*ride|confirm\s*(?:order|ride)|accept\s*karein|confirm\s*karein)\b|(?:(?:राइड|ऑर्डर)\s*)?स्वीकार(?:\s*करें)?|कन्फर्म(?:\s*करें)?)"""
         )
 
         val REJECT_REGEX = Regex(
@@ -681,6 +681,9 @@ open class RapidoAccessibilityService : AccessibilityService() {
 
     @Volatile
     private var lastUiSnapshotCaptureElapsedMs: Long = 0L
+
+    @Volatile
+    private var lastParseDiagnosticLogElapsedMs: Long = 0L
 
     @Volatile
     private var lastAppliedTargetPackage: String = TARGET_PACKAGE
@@ -886,6 +889,15 @@ open class RapidoAccessibilityService : AccessibilityService() {
 
         // Clear any prior OEM-kill recovery alert now that the service is active again
         cancelServiceStoppedNotification()
+
+        // Ensure core engines are initialized in RAM if Android cold-bound this service in the background
+        runCatching {
+            val appCtx = applicationContext ?: this
+            AppSettings.init(appCtx)
+            LicenseManager.init(appCtx)
+            GlobalAdminManager.init(appCtx)
+            AppConfigRepository.init(appCtx)
+        }
 
         // Configure AccessibilityServiceInfo with unrestricted packageNames so TYPE_WINDOWS_CHANGED
         // reaches onAccessibilityEvent(); shouldAllowEventPackage() & getAllRootWindows() filter strictly to targetPkg.
@@ -1222,6 +1234,14 @@ open class RapidoAccessibilityService : AccessibilityService() {
                         screenHeightPx = screenHeightPx
                     )
                 }
+                if (currentTime - lastParseDiagnosticLogElapsedMs >= 10_000L) {
+                    lastParseDiagnosticLogElapsedMs = currentTime
+                    AppSettings.addLog(
+                        title = "Offer Screen Retrying",
+                        message = "Rapido offer window detected, waiting for fare/distance layout to finish rendering...",
+                        severity = LogSeverity.INFO
+                    )
+                }
                 scheduleNodeRenderRetry()
                 return
             }
@@ -1260,7 +1280,7 @@ open class RapidoAccessibilityService : AccessibilityService() {
         serviceScope.launch(Dispatchers.Default) {
             try {
                 var attempts = 0
-                val maxAttempts = 10 // 10 x 100ms = 1000ms max
+                val maxAttempts = 15 // 15 x 100ms = 1500ms max for slow OEM popup transitions
                 while (attempts < maxAttempts && !isPendingExecution && isServiceRunning) {
                     delay(100L)
                     attempts++
@@ -1292,7 +1312,11 @@ open class RapidoAccessibilityService : AccessibilityService() {
                             }
                             if (newOffers.isNotEmpty()) {
                                 Log.i(TAG, "Retry loop successfully detected ${offers.size} offer card(s) at attempt #$attempts")
-                                processOrderQueue(offers, candidate, isPro)
+                                withContext(Dispatchers.Main) {
+                                    if (!isPendingExecution && isServiceRunning) {
+                                        processOrderQueue(offers, candidate, isPro)
+                                    }
+                                }
                                 foundNewOffer = true
                             }
                         }
@@ -1392,8 +1416,8 @@ open class RapidoAccessibilityService : AccessibilityService() {
             }
         }
 
-        // 2. Bounded BFS inspection of event source node (depth <= 6, capped at 35 nodes)
-        // Also permit any content change originating from a TYPE_APPLICATION_OVERLAY window.
+        // 2. Bounded BFS inspection of event source node (depth <= 18, capped at 120 nodes)
+        // Also permit any content change originating from a floating overlay window.
         val source = getEventSourceNode(event)
 
         if (source != null) {
@@ -1406,7 +1430,8 @@ open class RapidoAccessibilityService : AccessibilityService() {
                 queue.add(Pair(source, 0))
                 var inspectedCount = 0
                 var enqueuedCount = 1
-                val maxDepth = 10
+                var reachedMaxDepth = false
+                val maxDepth = 18
                 val maxNodes = 120
 
                 try {
@@ -1414,8 +1439,8 @@ open class RapidoAccessibilityService : AccessibilityService() {
                         val (node, depth) = queue.removeFirst()
                         inspectedCount++
                         try {
-                            val nodeText = node.text?.toString() ?: ""
-                            val nodeDesc = node.contentDescription?.toString() ?: ""
+                            val nodeText = TextAnalysisEngine.normalizeUnicodeWhitespace(node.text?.toString() ?: "")
+                            val nodeDesc = TextAnalysisEngine.normalizeUnicodeWhitespace(node.contentDescription?.toString() ?: "")
                             val nodeId = node.viewIdResourceName ?: ""
 
                             val match = isAcceptAction(nodeText) || isAcceptAction(nodeDesc) || isRapidoAcceptId(nodeId) ||
@@ -1426,8 +1451,10 @@ open class RapidoAccessibilityService : AccessibilityService() {
                                 return true
                             }
 
-                            if (depth < maxDepth && enqueuedCount < maxNodes) {
-                                val childCount = node.childCount
+                            val childCount = node.childCount
+                            if (depth >= maxDepth && childCount > 0) {
+                                reachedMaxDepth = true
+                            } else if (depth < maxDepth && enqueuedCount < maxNodes) {
                                 for (i in 0 until childCount) {
                                     if (enqueuedCount >= maxNodes) break
                                     val child = node.getChild(i) ?: continue
@@ -1442,13 +1469,13 @@ open class RapidoAccessibilityService : AccessibilityService() {
                         }
                     }
 
-                    // Return true if the BFS hits maxNodes on a targetPkg TYPE_WINDOW_CONTENT_CHANGED event
+                    // Return true if the BFS hits maxNodes or maxDepth on a targetPkg TYPE_WINDOW_CONTENT_CHANGED event
                     // so RideOfferParser.parseCards() evaluates the full screen.
                     val targetPkg = getEffectiveTargetPackage()
                     val eventPkg = event.packageName?.toString() ?: ""
                     if (event.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED &&
                         eventPkg == targetPkg &&
-                        (inspectedCount >= maxNodes || enqueuedCount >= maxNodes)
+                        (inspectedCount >= maxNodes || enqueuedCount >= maxNodes || reachedMaxDepth)
                     ) {
                         return true
                     }
@@ -1462,6 +1489,12 @@ open class RapidoAccessibilityService : AccessibilityService() {
                 }
             } finally {
                 recycleNode(source)
+            }
+        } else {
+            val targetPkg = getEffectiveTargetPackage()
+            val eventPkg = event.packageName?.toString() ?: ""
+            if (event.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED && eventPkg == targetPkg) {
+                return true
             }
         }
 
@@ -2029,16 +2062,44 @@ open class RapidoAccessibilityService : AccessibilityService() {
             node.window
         } catch (_: Exception) {
             null
-        } ?: return false
-        return try {
-            win.type == AccessibilityWindowInfo.TYPE_SYSTEM
-        } finally {
-            @Suppress("DEPRECATION")
-            try {
-                win.recycle()
+        }
+        if (win != null) {
+            val isSystemType = try {
+                win.type == AccessibilityWindowInfo.TYPE_SYSTEM
+            } finally {
+                @Suppress("DEPRECATION")
+                try {
+                    win.recycle()
+                } catch (_: Exception) {
+                }
+            }
+            if (isSystemType) return true
+        }
+
+        // Xiaomi HyperOS / MIUI and Android 11-16 often report TYPE_APPLICATION_OVERLAY popups
+        // as AccessibilityWindowInfo.TYPE_APPLICATION. If this node belongs to the target driver app
+        // while the primary active foreground window belongs to another app (Chrome, Gemini, Maps, etc.),
+        // it is guaranteed to be a floating overlay popup.
+        val targetPkg = getEffectiveTargetPackage()
+        val nodePkg = node.packageName?.toString() ?: ""
+        if (nodePkg == targetPkg) {
+            val activeRoot = try {
+                rootInActiveWindow
             } catch (_: Exception) {
+                null
+            }
+            if (activeRoot != null) {
+                try {
+                    val activePkg = activeRoot.packageName?.toString() ?: ""
+                    if (activePkg.isNotEmpty() && activePkg != targetPkg) {
+                        return true
+                    }
+                } finally {
+                    recycleNode(activeRoot)
+                }
             }
         }
+        return false
     }
 
     @androidx.annotation.VisibleForTesting
@@ -2129,7 +2190,7 @@ open class RapidoAccessibilityService : AccessibilityService() {
             ?: if (targetNode.isClickable) {
                 val b = Rect()
                 targetNode.getBoundsInScreen(b)
-                if (b.height() <= maxBtnHeight && (liveCardBounds.isEmpty || b.height() <= liveCardBounds.height() * 0.45f)) {
+                if (b.height() <= maxBtnHeight && (liveCardBounds.isEmpty || b.height() <= liveCardBounds.height() * 0.55f)) {
                     @Suppress("DEPRECATION")
                     AccessibilityNodeInfo.obtain(targetNode)
                 } else null
@@ -2153,7 +2214,13 @@ open class RapidoAccessibilityService : AccessibilityService() {
                 // Guard against oversized whole-card targets so we never blind-tap the card middle instead of Accept.
                 val targetBounds = Rect()
                 targetNode.getBoundsInScreen(targetBounds)
-                val targetIsOversized = clickable == null && isNodeOversizedForCard(targetBounds, liveCardBounds, maxBtnHeight)
+                val targetLabel = (targetNode.text?.toString() ?: targetNode.contentDescription?.toString() ?: "").trim()
+                val isDirectAcceptLeaf = targetNode.childCount == 0 &&
+                    (isAcceptAction(targetLabel) || isRapidoAcceptId(targetNode.viewIdResourceName ?: "")) &&
+                    (targetBounds.isEmpty || targetBounds.height() <= maxBtnHeight)
+                val targetIsOversized = clickable == null &&
+                    !isDirectAcceptLeaf &&
+                    isNodeOversizedForCard(targetBounds, liveCardBounds, maxBtnHeight)
                 val safeChildAccept = if (targetIsOversized) {
                     findAcceptNodeInBounds(targetNode, liveCardBounds)?.takeUnless { child ->
                         val cb = Rect()
@@ -2321,12 +2388,24 @@ open class RapidoAccessibilityService : AccessibilityService() {
         try {
             // Re-verify Global Kill Switch, Ban status, Licensing & Auto-Click toggle after the randomized delay
             if (!GlobalAdminManager.canExecuteActions(this)) {
-                Log.w(TAG, "executeCardAcceptClick blocked: Global kill switch active or user banned.")
+                Log.w(TAG, "executeCardAcceptClick blocked: Global kill switch active, clock drift, or user banned.")
+                AppSettings.addLog(
+                    title = "Auto-Accept Blocked",
+                    message = "Click paused: Service offline, clock sync check failed, or account restricted.",
+                    severity = LogSeverity.WARNING,
+                    evaluation = evaluation
+                )
                 synchronized(processedOfferIds) { processedOfferIds.remove(offer.id) }
                 return
             }
             if (!LicenseManager.hasAnyAutoAcceptCapability()) {
-                Log.w(TAG, "executeCardAcceptClick blocked: License expired or no filter/feature unlocked.")
+                Log.w(TAG, "executeCardAcceptClick blocked: License loading/expired or AUTO_CLICK locked by Admin.")
+                AppSettings.addLog(
+                    title = "Auto-Accept Restricted",
+                    message = "Click paused: Account verification pending or Auto-Click restricted by Admin.",
+                    severity = LogSeverity.WARNING,
+                    evaluation = evaluation
+                )
                 synchronized(processedOfferIds) { processedOfferIds.remove(offer.id) }
                 return
             }
@@ -2503,13 +2582,13 @@ open class RapidoAccessibilityService : AccessibilityService() {
                 }
             }
 
-            // 3. Fallback coordinate tap heuristic targeting bottom-right corner of live card bounds
+            // 3. Fallback coordinate tap heuristic targeting bottom yellow Accept button of live card bounds
             if (!clicked && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && !liveCardBounds.isEmpty) {
                 val (screenWidth, screenHeight) = getScreenDimensionsPx()
 
-                // Target the right-most 15-20% and bottom 20% of the offer card
-                val rawTapX = liveCardBounds.right - (liveCardBounds.width() * 0.15f)
-                val rawTapY = liveCardBounds.bottom - (liveCardBounds.height() * 0.2f)
+                // Target the wide yellow Accept button (center-right 65% across width, 12% up from card bottom)
+                val rawTapX = liveCardBounds.right - (liveCardBounds.width() * 0.35f)
+                val rawTapY = liveCardBounds.bottom - (liveCardBounds.height() * 0.12f)
 
                 // Clamp strictly within liveCardBounds and physical screen resolution
                 val tapX = rawTapX.coerceIn(liveCardBounds.left.toFloat(), (liveCardBounds.right - 1).toFloat())
@@ -2701,7 +2780,7 @@ open class RapidoAccessibilityService : AccessibilityService() {
         val startTime = SystemClock.elapsedRealtime()
 
         while (queue.isNotEmpty()) {
-            if (SystemClock.elapsedRealtime() - startTime > 40L) {
+            if (SystemClock.elapsedRealtime() - startTime > MAX_TRAVERSAL_TIMEOUT_MS) {
                 while (queue.isNotEmpty()) recycleNode(queue.removeFirst().first)
                 break
             }
@@ -2716,7 +2795,7 @@ open class RapidoAccessibilityService : AccessibilityService() {
                 return true
             }
 
-            if (depth < 8) {
+            if (depth < MAX_TRAVERSAL_DEPTH) {
                 val count = curr.childCount
                 for (i in 0 until count) {
                     val child = curr.getChild(i) ?: continue
@@ -3177,8 +3256,12 @@ open class RapidoAccessibilityService : AccessibilityService() {
                         FloatingOverlayService.setTemporarilyUntouchable(false)
                     }
                     try {
+                        // Use a 1px non-degenerate path (well within Android touchSlop) so MIUI/HyperOS
+                        // and Jetpack Compose pointerInput reliably register the synthesized tap.
+                        val endX = (tapX + 1f).coerceAtMost((screenWidth - 1f).coerceAtLeast(0f))
                         val clickPath = Path().apply {
                             moveTo(tapX, tapY)
+                            lineTo(endX, tapY)
                         }
                         val stroke = GestureDescription.StrokeDescription(clickPath, 0L, tapDurationMs)
                         val gesture = GestureDescription.Builder().addStroke(stroke).build()
@@ -3234,10 +3317,10 @@ open class RapidoAccessibilityService : AccessibilityService() {
         if (nodeBounds.isEmpty) return false
         if (nodeBounds.height() > maxBtnHeight) return true
         if (!cardBounds.isEmpty) {
-            if (nodeBounds.height() > cardBounds.height() * 0.45f) return true
+            if (nodeBounds.height() > cardBounds.height() * 0.55f) return true
             val cardArea = cardBounds.width().toLong() * cardBounds.height()
             val nodeArea = nodeBounds.width().toLong() * nodeBounds.height()
-            if (cardArea > 0 && nodeArea > (cardArea * 0.70)) return true
+            if (cardArea > 0 && nodeArea > (cardArea * 0.65)) return true
         }
         return false
     }
@@ -3296,10 +3379,10 @@ open class RapidoAccessibilityService : AccessibilityService() {
             if (bounds.isEmpty) return false
             if (bounds.height() > maxBtnHeight) return true
             if (!cardBounds.isEmpty) {
-                if (bounds.height() > cardBounds.height() * 0.45f) return true
+                if (bounds.height() > cardBounds.height() * 0.55f) return true
                 val cardArea = cardBounds.width().toLong() * cardBounds.height()
                 val nodeArea = bounds.width().toLong() * bounds.height()
-                if (cardArea > 0 && nodeArea > (cardArea * 0.70)) return true
+                if (cardArea > 0 && nodeArea > (cardArea * 0.65)) return true
             }
             return false
         }
@@ -3376,7 +3459,7 @@ open class RapidoAccessibilityService : AccessibilityService() {
         return null
     }
 
-    fun findAcceptNode(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+    fun findAcceptNode(root: AccessibilityNodeInfo, returnFirstMatch: Boolean = false): AccessibilityNodeInfo? {
         val queue = ArrayDeque<Pair<AccessibilityNodeInfo, Int>>()
         @Suppress("DEPRECATION")
         queue.add(Pair(AccessibilityNodeInfo.obtain(root), 0))
@@ -3392,8 +3475,8 @@ open class RapidoAccessibilityService : AccessibilityService() {
                 val (node, depth) = queue.removeFirst()
                 var keepNode = false
                 try {
-                    val text = node.text?.toString() ?: ""
-                    val desc = node.contentDescription?.toString() ?: ""
+                    val text = TextAnalysisEngine.normalizeUnicodeWhitespace(node.text?.toString() ?: "")
+                    val desc = TextAnalysisEngine.normalizeUnicodeWhitespace(node.contentDescription?.toString() ?: "")
                     val viewId = node.viewIdResourceName ?: ""
 
                     val isRejectNode = isRapidoRejectId(viewId) || isRejectAction(text) || isRejectAction(desc)
@@ -3410,6 +3493,10 @@ open class RapidoAccessibilityService : AccessibilityService() {
                             (isAcceptAction(text) || isAcceptAction(desc)) &&
                             isActionableNodeOrChild(node)
                         ) {
+                            if (returnFirstMatch) {
+                                keepNode = true
+                                return node
+                            }
                             @Suppress("DEPRECATION")
                             textFallbackNode = AccessibilityNodeInfo.obtain(node)
                         }
@@ -3540,7 +3627,7 @@ open class RapidoAccessibilityService : AccessibilityService() {
 
         val matchesWidget = widgetKeywords.any { viewId.contains(it) || className.contains(it) }
         if (matchesWidget) {
-            val accept = findAcceptNode(node)
+            val accept = findAcceptNode(node, returnFirstMatch = true)
             if (accept != null) {
                 recycleNode(accept)
                 return false
@@ -3559,7 +3646,7 @@ open class RapidoAccessibilityService : AccessibilityService() {
             val heightDp = bounds.height() / density
 
             if (widthDp in 1f..120f && heightDp in 1f..120f) {
-                val accept = findAcceptNode(node)
+                val accept = findAcceptNode(node, returnFirstMatch = true)
                 if (accept != null) {
                     recycleNode(accept)
                     return false
@@ -3582,8 +3669,8 @@ open class RapidoAccessibilityService : AccessibilityService() {
      */
     fun hasActiveRideOfferOnScreen(rootWindows: List<AccessibilityNodeInfo>): Boolean {
         for (root in rootWindows) {
-            // 1. Check for Accept button
-            val accept = findAcceptNode(root)
+            // 1. Check for Accept button (fast-path returns immediately on first match)
+            val accept = findAcceptNode(root, returnFirstMatch = true)
             if (accept != null) {
                 recycleNode(accept)
                 return true
@@ -3610,7 +3697,7 @@ open class RapidoAccessibilityService : AccessibilityService() {
 
         var current: AccessibilityNodeInfo? = node.parent
         var depth = 0
-        while (current != null && depth < 5) {
+        while (current != null && depth < 8) {
             if (current.isClickable && current.isEnabled) {
                 recycleNode(current)
                 return true

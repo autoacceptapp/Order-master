@@ -222,12 +222,15 @@ class FloatingOverlayService : Service() {
             instance.mainHandler.removeCallbacks(untouchableSafetyResetRunnable)
             if (untouchable) {
                 instance.mainHandler.postDelayed(untouchableSafetyResetRunnable, UNTOUCHABLE_SAFETY_TIMEOUT_MS)
-            } else {
-                instance.windowLayoutParams?.let { params ->
-                    params.flags = params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
-                }
             }
-            if (!isServiceRunning) return
+            if (!isServiceRunning) {
+                if (!untouchable) {
+                    instance.windowLayoutParams?.let { params ->
+                        params.flags = params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+                    }
+                }
+                return
+            }
             applyTouchabilityToInstance(instance)
         }
 
