@@ -224,8 +224,6 @@ object RewardedAdManager {
         loadedAdMode = null
         mockLoadedForTesting = false
         isLoading = false
-        isSdkInitialized = true
-        pendingLoadAfterSdkInit = false
         retryCount = 0
         currentAdModeIndex = 0
         _isLoadingState.value = false
@@ -237,6 +235,12 @@ object RewardedAdManager {
         }
         if (DeviceUtils.isEmulator()) {
             markEmulatorUnavailable()
+            return
+        }
+        if (!isSdkInitialized) {
+            pendingLoadAfterSdkInit = true
+            _isLoadingState.value = true
+            Log.d(TAG, "forceRetryLoadAd: waiting for Start.io SDK init callback.")
             return
         }
         loadInternal(context.applicationContext)

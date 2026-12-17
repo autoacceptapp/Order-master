@@ -20,6 +20,7 @@ import androidx.core.content.FileProvider
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -67,10 +68,13 @@ object ApkDownloader {
     @Volatile
     private var activeDownloadId: Long = -1L
     private var activeFileName: String = GitHubUpdateManager.resolveFallbackApkFileName()
+    internal val downloaderScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var progressPollingJob: Job? = null
     private var downloadCompleteReceiver: BroadcastReceiver? = null
+    private val receiverLock = Any()
     private val completionLock = Any()
     private val completedDownloadIds = mutableSetOf<Long>()
+    private val autoPromptedApkPaths = mutableSetOf<String>()
 
     /**
      * Checks if the app has permission to install unknown packages (Android 8.0+ / API 26+).
@@ -224,6 +228,21 @@ object ApkDownloader {
     }
 
     /**
+     * Atomically ensures automatic foreground installer launch triggers at most once per downloaded APK path,
+     * preventing simultaneous double-prompts between DownloadCompleteReceiver and UpdateDialog.
+     * Explicit user clicks on "Install Now" continue calling [promptInstall] directly.
+     */
+    internal fun tryAutoPromptInstall(context: Context, apkFile: File): Boolean {
+        val canonicalPath = runCatching { apkFile.canonicalPath }.getOrDefault(apkFile.absolutePath)
+        synchronized(completionLock) {
+            if (!autoPromptedApkPaths.add(canonicalPath)) {
+                return false
+            }
+        }
+        return promptInstall(context, apkFile)
+    }
+
+    /**
      * Launches the system package installer intent for the specified APK file.
      *
      * @return true if installation intent was successfully launched.
@@ -269,6 +288,15 @@ object ApkDownloader {
         }
     }
 
+    private fun resolveDownloadTargetDir(context: Context): File {
+        val dir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+            ?: File(context.filesDir, "downloads")
+        if (!dir.exists()) {
+            dir.mkdirs()
+        }
+        return dir
+    }
+
     internal fun isCompatibleApkForBuildType(
         downloadUrl: String,
         fileName: String,
@@ -298,7 +326,7 @@ object ApkDownloader {
         context: Context,
         downloadUrl: String,
         fileName: String = GitHubUpdateManager.resolveFallbackApkFileName(),
-        coroutineScope: CoroutineScope = CoroutineScope(Dispatchers.IO)
+        coroutineScope: CoroutineScope = downloaderScope
     ) {
         val appContext = context.applicationContext
         if (!isCompatibleApkForBuildType(downloadUrl, fileName)) {
@@ -315,6 +343,7 @@ object ApkDownloader {
         cancelDownload(appContext)
         synchronized(completionLock) {
             completedDownloadIds.clear()
+            autoPromptedApkPaths.clear()
         }
 
         val downloadManager = appContext.getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager
@@ -325,12 +354,7 @@ object ApkDownloader {
 
         try {
             // Clean up any existing file
-            val targetDir = appContext.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
-                ?: File(appContext.filesDir, "downloads").apply { mkdirs() }
-
-            if (!targetDir.exists()) {
-                targetDir.mkdirs()
-            }
+            val targetDir = resolveDownloadTargetDir(appContext)
 
             val targetFile = File(targetDir, fileName)
             if (targetFile.exists()) {
@@ -508,20 +532,28 @@ object ApkDownloader {
                     if (status == DownloadManager.STATUS_SUCCESSFUL) {
                         reachedTerminalState = true
                         val fileName = getSavedFileName(context).ifBlank { activeFileName }
-                        val targetDir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+                        val targetDir = resolveDownloadTargetDir(context)
                         val apkFile = File(targetDir, fileName)
 
                         if (apkFile.exists() && apkFile.length() > 0) {
-                            Log.i(TAG, "Download finished successfully: ${apkFile.absolutePath} (${apkFile.length()} bytes)")
-                            GitHubUpdateManager.clearCachedUpdate(context)
-                            _downloadState.value = DownloadState.ReadyToInstall(apkFile)
-
-                            // Post notification and prompt installer only when app is in foreground
-                            UpdateNotificationManager.showDownloadCompleteNotification(context, apkFile)
-                            if (isAppInForeground(context)) {
-                                promptInstall(context, apkFile)
+                            if (!verifyDownloadedApkSignature(context, apkFile)) {
+                                Log.e(TAG, "Blocked downloaded APK with untrusted signature: ${apkFile.absolutePath}")
+                                runCatching { apkFile.delete() }
+                                _downloadState.value = DownloadState.Error(
+                                    "Update verification failed: untrusted APK signature."
+                                )
                             } else {
-                                Log.i(TAG, "App is in background; install prompt deferred to notification tap.")
+                                Log.i(TAG, "Download finished successfully: ${apkFile.absolutePath} (${apkFile.length()} bytes)")
+                                GitHubUpdateManager.clearCachedUpdate(context)
+                                _downloadState.value = DownloadState.ReadyToInstall(apkFile)
+
+                                // Post notification and prompt installer at most once when app is in foreground
+                                UpdateNotificationManager.showDownloadCompleteNotification(context, apkFile)
+                                if (isAppInForeground(context)) {
+                                    tryAutoPromptInstall(context, apkFile)
+                                } else {
+                                    Log.i(TAG, "App is in background; install prompt deferred to notification tap.")
+                                }
                             }
                         } else {
                             Log.w(TAG, "STATUS_SUCCESSFUL received, but file at ${apkFile.absolutePath} is missing or 0 bytes.")
@@ -567,33 +599,37 @@ object ApkDownloader {
 
     private fun registerReceiver(context: Context) {
         val appContext = context.applicationContext
-        if (downloadCompleteReceiver != null) return
+        synchronized(receiverLock) {
+            if (downloadCompleteReceiver != null) return
 
-        val receiver = object : BroadcastReceiver() {
-            override fun onReceive(recvContext: Context?, intent: Intent?) {
-                if (intent?.action == DownloadManager.ACTION_DOWNLOAD_COMPLETE) {
-                    val targetCtx = recvContext?.applicationContext ?: appContext
-                    val id = intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1L)
-                    if (isExpectedDownloadId(targetCtx, id)) {
-                        handleExternalDownloadComplete(targetCtx, id)
+            val receiver = object : BroadcastReceiver() {
+                override fun onReceive(recvContext: Context?, intent: Intent?) {
+                    if (intent?.action == DownloadManager.ACTION_DOWNLOAD_COMPLETE) {
+                        val targetCtx = recvContext?.applicationContext ?: appContext
+                        val id = intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1L)
+                        if (isExpectedDownloadId(targetCtx, id)) {
+                            downloaderScope.launch {
+                                handleExternalDownloadComplete(targetCtx, id)
+                            }
+                        }
                     }
                 }
             }
-        }
 
-        downloadCompleteReceiver = receiver
-        registeredContext = appContext
-        val filter = IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE)
+            downloadCompleteReceiver = receiver
+            registeredContext = appContext
+            val filter = IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE)
 
-        try {
-            ContextCompat.registerReceiver(
-                appContext,
-                receiver,
-                filter,
-                ContextCompat.RECEIVER_EXPORTED
-            )
-        } catch (e: Exception) {
-            Log.w(TAG, "Failed to register download receiver", e)
+            try {
+                ContextCompat.registerReceiver(
+                    appContext,
+                    receiver,
+                    filter,
+                    ContextCompat.RECEIVER_EXPORTED
+                )
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed to register download receiver", e)
+            }
         }
     }
 
@@ -601,15 +637,17 @@ object ApkDownloader {
      * Safely unregisters the dynamic broadcast receiver avoiding Activity/Context leaks.
      */
     fun unregisterReceiver(context: Context? = null) {
-        val targetContext = context?.applicationContext ?: registeredContext
-        downloadCompleteReceiver?.let { receiver ->
-            try {
-                targetContext?.unregisterReceiver(receiver)
-            } catch (e: Exception) {
-                Log.w(TAG, "Safe unregister receiver suppressed exception: ${e.message}")
+        synchronized(receiverLock) {
+            val targetContext = context?.applicationContext ?: registeredContext
+            downloadCompleteReceiver?.let { receiver ->
+                try {
+                    targetContext?.unregisterReceiver(receiver)
+                } catch (e: Exception) {
+                    Log.w(TAG, "Safe unregister receiver suppressed exception: ${e.message}")
+                }
+                downloadCompleteReceiver = null
+                registeredContext = null
             }
-            downloadCompleteReceiver = null
-            registeredContext = null
         }
     }
 
@@ -638,6 +676,7 @@ object ApkDownloader {
         activeDownloadId = -1L
         synchronized(completionLock) {
             completedDownloadIds.clear()
+            autoPromptedApkPaths.clear()
         }
         _downloadState.value = DownloadState.Idle
     }

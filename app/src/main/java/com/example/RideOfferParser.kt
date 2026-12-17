@@ -115,13 +115,22 @@ object RideOfferParser {
         bounds: Rect,
         screenWidthPx: Int
     ): Boolean {
-        if (screenWidthPx <= 0 || bounds.isEmpty) return true
-        if (isAggregateCollectionContainer(node) || hasChildCardViews(node)) return true
+        if (screenWidthPx <= 0) return false
+        if (isMultiRowCollection(node) || hasChildCardViews(node)) return true
+        if (bounds.isEmpty) {
+            return isAggregateCollectionContainer(node)
+        }
         if (isFullWidthSingleCardBounds(bounds, screenWidthPx)) return false
+        if (!isAggregateCollectionContainer(node) &&
+            bounds.width() >= (screenWidthPx * 0.45f).toInt() &&
+            bounds.height() >= 100
+        ) {
+            return false
+        }
         // Isolated right-pane card on multi-order ("3 Orders") screens already sits to the right
         // of the left mini-tab strip; never drop its own left-aligned fare/distance nodes.
         val startsRightOfSidebar = bounds.left >= (screenWidthPx * 0.14f).toInt() &&
-            bounds.width() >= (screenWidthPx * 0.50f).toInt()
+            bounds.width() >= (screenWidthPx * 0.45f).toInt()
         if (startsRightOfSidebar) return false
         return true
     }
@@ -387,7 +396,7 @@ object RideOfferParser {
 
                 try {
                     while (currentParent != null && depth < maxAncestorLevels) {
-                        if (!isAggregateCollectionContainer(currentParent) && !hasChildCardViews(currentParent)) {
+                        if (!isMultiRowCollection(currentParent) && !hasChildCardViews(currentParent)) {
                             val parentBounds = Rect()
                             currentParent.getBoundsInScreen(parentBounds)
                             if (!isLeftSidebarNode(parentBounds, effectiveWidth)) {
@@ -406,7 +415,10 @@ object RideOfferParser {
                                     // Merged into a multi-card ancestor; no higher ancestor can be a single card
                                     break
                                 }
+                                val isSafeSingleScrollable = !isAggregateCollectionContainer(currentParent) ||
+                                    !hasChildCollectionOrSingleCard(currentParent, effectiveWidth)
                                 if (acceptCount == 1 &&
+                                    isSafeSingleScrollable &&
                                     containsFareInSubtree(currentParent, effectiveWidth, excludeLeftSidebar = excludeSidebarInside) &&
                                     containsDistanceInSubtree(currentParent, effectiveWidth, excludeLeftSidebar = excludeSidebarInside)
                                 ) {
@@ -601,24 +613,28 @@ object RideOfferParser {
         return false
     }
 
-    private fun isAggregateCollectionContainer(node: AccessibilityNodeInfo): Boolean {
+    private fun isMultiRowCollection(node: AccessibilityNodeInfo): Boolean {
         val className = (node.className?.toString() ?: "").lowercase(Locale.ROOT)
         if (className.contains("recyclerview") ||
             className.contains("listview") ||
             className.contains("gridview") ||
-            className.contains("viewpager") ||
-            className.contains("scrollview")
+            className.contains("viewpager")
         ) {
             return true
         }
-        if (node.isScrollable) {
-            return true
-        }
         val collInfo = try { node.collectionInfo } catch (_: Exception) { null }
-        if (collInfo != null && (collInfo.rowCount > 1 || collInfo.columnCount > 1)) {
+        return collInfo != null && (collInfo.rowCount > 1 || collInfo.columnCount > 1)
+    }
+
+    private fun isAggregateCollectionContainer(node: AccessibilityNodeInfo): Boolean {
+        if (isMultiRowCollection(node)) {
             return true
         }
-        return false
+        val className = (node.className?.toString() ?: "").lowercase(Locale.ROOT)
+        if (className.contains("scrollview")) {
+            return true
+        }
+        return node.isScrollable
     }
 
     /**
@@ -682,22 +698,14 @@ object RideOfferParser {
             return false
         }
 
-        // Fast-skip leaf nodes or tiny elements before running expensive subtree scans
+        // Fast-skip leaf nodes, tiny elements, multi-row lists, or containers with child card views
         if (node.childCount == 0) {
             return false
         }
         if (!bounds.isEmpty && (bounds.width() < 200 || bounds.height() < 80)) {
             return false
         }
-
-        // Exclude aggregate collection / scroll containers
-        if (isAggregateCollectionContainer(node)) {
-            return false
-        }
-
-        // An outer container holding child card views or an inner scrollable collection/card wrapper
-        // must NEVER swallow its children as a single card container.
-        if (hasChildCardViews(node) || hasChildCollectionOrSingleCard(node, screenWidthPx)) {
+        if (isMultiRowCollection(node) || hasChildCardViews(node)) {
             return false
         }
 
@@ -714,8 +722,6 @@ object RideOfferParser {
             return false
         }
 
-        // 1. Explicit Rapido Order Card Container view IDs (must actually enclose 1 Accept action or fare,
-        //    so empty header/wrapper views matching "order_view"/"order_layout" never swallow real cards)
         val cardIdKeywords = listOf(
             "order_card",
             "ride_card",
@@ -733,14 +739,37 @@ object RideOfferParser {
             "dialog_order",
             "offer_card_view"
         )
-        if (cardIdKeywords.any { viewId.contains(it) }) {
+        val isCardKeywordMatch = cardIdKeywords.any { viewId.contains(it) }
+        val isCardViewClass = className.contains("cardview") || className.contains("materialcardview")
+
+        // Skip expensive child-collection scan on non-card generic containers with zero Accept buttons
+        if (acceptCount == 0 && !isCardKeywordMatch && !isCardViewClass) {
+            return false
+        }
+
+        // Reject scrollable containers when they hold zero Accept actions or wrap sub-collections/cards
+        // (while still allowing a single scrollable floating popup card with 1 Accept action).
+        val isScrollableContainer = isAggregateCollectionContainer(node)
+        if (isScrollableContainer && acceptCount == 0) {
+            return false
+        }
+
+        // An outer container holding an inner scrollable collection or already-complete card wrapper
+        // must NEVER swallow its children as a single card container.
+        if (hasChildCollectionOrSingleCard(node, screenWidthPx)) {
+            return false
+        }
+
+        // 1. Explicit Rapido Order Card Container view IDs (must actually enclose 1 Accept action or fare,
+        //    so empty header/wrapper views matching "order_view"/"order_layout" never swallow real cards)
+        if (isCardKeywordMatch) {
             if (acceptCount == 1 || containsFareInSubtree(node, screenWidthPx, excludeLeftSidebar = excludeSidebarInside)) {
                 return true
             }
         }
 
         // 2. ClassName is a CardView or MaterialCardView with children
-        if ((className.contains("cardview") || className.contains("materialcardview")) && node.childCount > 0) {
+        if (isCardViewClass) {
             val hasAccept = findAcceptNodeInSubtree(node, screenWidthPx, excludeLeftSidebar = excludeSidebarInside)
             if (hasAccept != null) {
                 recycleNode(hasAccept)
@@ -750,7 +779,7 @@ object RideOfferParser {
 
         // 3. Isolated ViewGroup that directly bounds exactly one Accept button and contains a Fare symbol
         if (node.childCount >= 2 && acceptCount == 1) {
-            if (bounds.width() > 250 && bounds.height() >= 100) {
+            if (bounds.isEmpty || (bounds.width() > 250 && bounds.height() >= 100)) {
                 if (containsFareInSubtree(node, screenWidthPx, excludeLeftSidebar = excludeSidebarInside)) {
                     return true
                 }

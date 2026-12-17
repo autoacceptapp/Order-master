@@ -103,6 +103,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.AppSettings
+import com.example.ClickStrategyPreference
+import com.example.OrderPriorityMode
 import com.example.SettingsState
 import com.example.PermissionUtils
 import com.example.LicenseManager
@@ -139,6 +141,7 @@ fun FilterSettingsScreen(
     val context = LocalContext.current
     var showTutorialDialog by remember { mutableStateOf(false) }
     val settingsState by viewModel.settingsState.collectAsState()
+    val smartSnapshot by viewModel.smartEngineSnapshot.collectAsState()
     val accessStatus by LicenseManager.accessStatus.collectAsState()
     val unlockedFeatures by LicenseManager.unlockedFeatures.collectAsState()
     val lockedFeatures by LicenseManager.lockedFeatures.collectAsState()
@@ -1486,7 +1489,9 @@ fun FilterSettingsScreen(
                                     onClick = onAutoClickUnlock,
                                     shape = RoundedCornerShape(8.dp),
                                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                    modifier = Modifier.heightIn(min = 36.dp)
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .heightIn(min = 36.dp)
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.Lock,
@@ -1535,6 +1540,199 @@ fun FilterSettingsScreen(
                                         color = MaterialTheme.colorScheme.primary
                                     )
                                 )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // =========================================================================================
+            // 10. SMART MULTI-ORDER PRIORITY, PASSIVE SKIP & SELF-LEARNING ENGINE
+            // =========================================================================================
+            item {
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("smart_multi_order_settings_card"),
+                    shape = RoundedCornerShape(20.dp),
+                    colors = CardDefaults.cardColors(containerColor = DarkSurface),
+                    border = BorderStroke(1.dp, PrimaryEmerald.copy(alpha = 0.4f))
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .background(
+                                        MaterialTheme.colorScheme.primaryContainer,
+                                        RoundedCornerShape(10.dp)
+                                    ),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Speed,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Smart Multi-Order & Reject Engine",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
+                                )
+                                Text(
+                                    text = smartSnapshot.learnedStatusSummary,
+                                    style = MaterialTheme.typography.bodySmall.copy(
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        fontSize = 11.sp
+                                    )
+                                )
+                            }
+                        }
+
+                        // Multi-Order Priority Selector
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                text = "Multi-Order Priority (Ek saath 2-3 orders aane par)",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
+                            )
+                            FlowRow(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OrderPriorityMode.entries.forEach { mode ->
+                                    val isSelected = settingsState.orderPriorityMode == mode
+                                    Surface(
+                                        onClick = { viewModel.setOrderPriorityMode(mode) },
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = if (isSelected)
+                                            PrimaryEmerald.copy(alpha = 0.18f)
+                                        else
+                                            DarkElevatedSurface,
+                                        border = BorderStroke(
+                                            1.dp,
+                                            if (isSelected) PrimaryEmerald else SurfaceStroke
+                                        ),
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .heightIn(min = 48.dp)
+                                            .testTag("priority_mode_${mode.name.lowercase(Locale.ROOT)}")
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                            verticalArrangement = Arrangement.Center
+                                        ) {
+                                            Text(
+                                                text = mode.title,
+                                                style = MaterialTheme.typography.labelMedium.copy(
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = if (isSelected) PrimaryEmerald else MaterialTheme.colorScheme.onSurface
+                                                )
+                                            )
+                                            Text(
+                                                text = mode.subtitle,
+                                                style = MaterialTheme.typography.labelSmall.copy(
+                                                    fontSize = 10.sp,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Smart Passive Skip vs Auto-Reject Toggle
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                Text(
+                                    text = "Auto-Dismiss Bad Orders (Reject Click)",
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
+                                )
+                                Text(
+                                    text = if (!settingsState.isAutoRejectEnabled)
+                                        "OFF (Recommended): 0ms Passive Skip — Reject click me time waste nahi hoga aur best order miss nahi honge."
+                                    else
+                                        "ON: Kharab cards par Reject click karega (band karne ke liye OFF rakhein).",
+                                    style = MaterialTheme.typography.bodySmall.copy(
+                                        fontSize = 11.sp,
+                                        color = if (!settingsState.isAutoRejectEnabled) PrimaryEmerald else AmberBright
+                                    )
+                                )
+                            }
+                            Switch(
+                                checked = settingsState.isAutoRejectEnabled,
+                                onCheckedChange = { viewModel.toggleAutoReject(it) },
+                                modifier = Modifier.testTag("auto_reject_switch")
+                            )
+                        }
+
+                        // Self-Learning Adaptive Click Toggle
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                Text(
+                                    text = "Self-Learning Click Engine",
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
+                                )
+                                Text(
+                                    text = "Stalls ya miss hone par automatically fastest click mode seekh kar ~450ms bachata hai.",
+                                    style = MaterialTheme.typography.bodySmall.copy(
+                                        fontSize = 11.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                )
+                            }
+                            Switch(
+                                checked = settingsState.isAdaptiveClickEnabled,
+                                onCheckedChange = { viewModel.toggleAdaptiveClick(it) },
+                                modifier = Modifier.testTag("adaptive_click_switch")
+                            )
+                        }
+
+                        val hasTelemetry = smartSnapshot.totalEvaluated > 0 ||
+                            smartSnapshot.confirmedCount > 0 ||
+                            smartSnapshot.missedTakenCount > 0 ||
+                            smartSnapshot.stalledCount > 0 ||
+                            smartSnapshot.learnedStrategy != ClickStrategyPreference.AUTO_ADAPTIVE
+                        if (hasTelemetry) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Win Rate: ${smartSnapshot.winRatePercent}% (${smartSnapshot.confirmedCount} won / ${smartSnapshot.missedTakenCount} missed)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                TextButton(
+                                    onClick = { viewModel.resetAdaptiveLearning() },
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("reset_smart_learning_button")
+                                ) {
+                                    Text("Reset Learning", fontWeight = FontWeight.Bold)
+                                }
                             }
                         }
                     }
@@ -1778,6 +1976,7 @@ private fun FilterCard(
                                         shape = RoundedCornerShape(8.dp),
                                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                                         modifier = Modifier
+                                            .minimumInteractiveComponentSize()
                                             .heightIn(min = 36.dp)
                                             .testTag("${testTag}_unlock_button")
                                     ) {

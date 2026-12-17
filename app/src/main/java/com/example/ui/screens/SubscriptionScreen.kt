@@ -153,6 +153,7 @@ fun SubscriptionScreen(
     var selectedPassForUpiPayment by remember { mutableStateOf<PassTier?>(null) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var isProcessing by remember { mutableStateOf(false) }
+    var isClaimingReward by remember { mutableStateOf(false) }
 
     val hardwareId = remember { com.example.HardwareIdManager.getPermanentHardwareId(context) }
 
@@ -266,25 +267,31 @@ fun SubscriptionScreen(
                     isLoggedIn = userAuthState.isLoggedIn,
                     onTriggerGoogleSignIn = onTriggerGoogleSignIn,
                     onRewardEarned = {
+                        if (isClaimingReward) return@EarnFreePointsCard
+                        isClaimingReward = true
                         coroutineScope.launch {
-                            Toast.makeText(context, "Video completed! Claiming 5 Points...", Toast.LENGTH_SHORT).show()
-                            val res = LicenseManager.claimAdReward()
-                            res.fold(
-                                onSuccess = { newBal ->
-                                    Toast.makeText(
-                                        context,
-                                        "🎉 5 Points claimed successfully! New Balance: $newBal pts",
-                                        Toast.LENGTH_LONG
-                                    ).show()
-                                },
-                                onFailure = { err ->
-                                    Toast.makeText(
-                                        context,
-                                        "Failed to add points: ${err.message ?: "Unknown error"}",
-                                        Toast.LENGTH_SHORT
-                                    ).show()
-                                }
-                            )
+                            try {
+                                Toast.makeText(context, "Video completed! Claiming 5 Points...", Toast.LENGTH_SHORT).show()
+                                val res = LicenseManager.claimAdReward()
+                                res.fold(
+                                    onSuccess = { newBal ->
+                                        Toast.makeText(
+                                            context,
+                                            "🎉 5 Points claimed successfully! New Balance: $newBal pts",
+                                            Toast.LENGTH_LONG
+                                        ).show()
+                                    },
+                                    onFailure = { err ->
+                                        Toast.makeText(
+                                            context,
+                                            "Failed to add points: ${err.message ?: "Unknown error"}",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    }
+                                )
+                            } finally {
+                                isClaimingReward = false
+                            }
                         }
                     }
                 )
@@ -468,6 +475,7 @@ fun SubscriptionScreen(
             confirmButton = {
                 Button(
                     onClick = {
+                        if (isProcessing) return@Button
                         isProcessing = true
                         coroutineScope.launch {
                             try {

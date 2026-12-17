@@ -444,9 +444,9 @@ fun ProfileScreen(
 
                             IconButton(
                                 onClick = {
-                                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                                     val clip = ClipData.newPlainText("Captain ID", customProfileId)
-                                    clipboard.setPrimaryClip(clip)
+                                    clipboard?.setPrimaryClip(clip)
                                     Toast.makeText(context, "Captain ID Copy Ho Gaya", Toast.LENGTH_SHORT).show()
                                 },
                                 modifier = Modifier

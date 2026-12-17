@@ -54,11 +54,12 @@ object TTSManager {
      */
     fun init(context: Context) {
         if (textToSpeech != null) return
+        val appContext = context.applicationContext
         try {
-            textToSpeech = TextToSpeech(context.applicationContext) { status ->
+            textToSpeech = TextToSpeech(appContext) { status ->
                 if (status == TextToSpeech.SUCCESS) {
                     isTtsReady = true
-                    applySettings(context)
+                    applySettings(appContext)
                     Log.i(TAG, "Native TextToSpeech engine initialized successfully.")
                     val queued = pendingGuideSpeech
                     pendingGuideSpeech = null
@@ -114,9 +115,10 @@ object TTSManager {
      * @return true if target regional language was successfully applied, false if fell back to English.
      */
     fun setLanguage(context: Context, languageCode: String): Boolean {
+        val appContext = context.applicationContext
         if (!isTtsReady || textToSpeech == null) {
             Log.w(TAG, "setLanguage called while TTS not ready. Initializing engine for language: $languageCode")
-            init(context)
+            init(appContext)
         }
         val tts = textToSpeech ?: return false
         val targetLocale = parseLocale(languageCode)
@@ -152,6 +154,7 @@ object TTSManager {
      * Speaks an immediate greeting in the selected regional language.
      */
     fun speakGreeting(context: Context, languageCode: String) {
+        val appContext = context.applicationContext
         val langObj = AppSettings.SUPPORTED_LANGUAGES.find { it.code.equals(languageCode, ignoreCase = true) }
         val greeting = langObj?.sampleGreeting ?: when (languageCode.trim().lowercase(Locale.ROOT)) {
             "hinglish" -> "Namaste! Order Master shuru karne ke liye taiyar hai."
@@ -166,20 +169,21 @@ object TTSManager {
             "pa" -> "ਸਤਿ ਸ੍ਰੀ ਅਕਾਲ"
             else -> "Hello"
         }
-        speakGuide(context, greeting, flush = true)
+        speakGuide(appContext, greeting, flush = true)
     }
 
     /**
      * Applies the configured voice language, speech rate, and pitch from AppSettings.
      */
     fun applySettings(context: Context) {
+        val appContext = context.applicationContext
         val tts = textToSpeech ?: return
-        val lang = AppSettings.getVoiceLanguage(context)
-        setLanguage(context, lang)
+        val lang = AppSettings.getVoiceLanguage(appContext)
+        setLanguage(appContext, lang)
 
         try {
-            val rate = AppSettings.getSpeechRate(context)
-            val pitch = AppSettings.getSpeechPitch(context)
+            val rate = AppSettings.getSpeechRate(appContext)
+            val pitch = AppSettings.getSpeechPitch(appContext)
             tts.setSpeechRate(rate)
             tts.setPitch(pitch)
         } catch (e: Exception) {

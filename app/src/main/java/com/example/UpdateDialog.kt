@@ -42,7 +42,6 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -54,6 +53,9 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import java.text.DecimalFormat
 
 /**
@@ -75,11 +77,23 @@ fun UpdateDialog(
     onIgnore: (String) -> Unit
 ) {
     val context = LocalContext.current
-    val coroutineScope = rememberCoroutineScope()
     val downloadState by ApkDownloader.downloadState.collectAsState()
 
     var needsInstallPermission by remember {
         mutableStateOf(!ApkDownloader.canRequestPackageInstalls(context))
+    }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                needsInstallPermission = !ApkDownloader.canRequestPackageInstalls(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
     }
 
     // Safe lifecycle cleanup: ensures broadcast receiver is unregistered if user closes/navigates away
@@ -96,7 +110,7 @@ fun UpdateDialog(
         if (downloadState is DownloadState.ReadyToInstall) {
             val file = (downloadState as DownloadState.ReadyToInstall).apkFile
             if (ApkDownloader.canRequestPackageInstalls(context)) {
-                ApkDownloader.promptInstall(context, file)
+                ApkDownloader.tryAutoPromptInstall(context, file)
             } else {
                 needsInstallPermission = true
             }
@@ -410,8 +424,7 @@ fun UpdateDialog(
                             ApkDownloader.startDownload(
                                 context = context,
                                 downloadUrl = updateInfo.downloadUrl,
-                                fileName = updateInfo.apkFileName,
-                                coroutineScope = coroutineScope
+                                fileName = updateInfo.apkFileName
                             )
                         },
                         colors = ButtonDefaults.buttonColors(

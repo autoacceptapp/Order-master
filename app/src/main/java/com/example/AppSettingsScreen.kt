@@ -385,9 +385,9 @@ fun AppSettingsScreen(
                                     )
                                     IconButton(
                                         onClick = {
-                                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                                             val clip = ClipData.newPlainText("Account UID", customUserId)
-                                            clipboard.setPrimaryClip(clip)
+                                            clipboard?.setPrimaryClip(clip)
                                             Toast.makeText(context, "Account UID Copied", Toast.LENGTH_SHORT).show()
                                         },
                                         modifier = Modifier
@@ -673,9 +673,9 @@ fun AppSettingsScreen(
                     hasCapturedSnapshot = lastSnapshotTimestampMs > 0L,
                     onCopyDiagnostic = {
                         val (payload, hasLiveSnapshot) = RapidoAccessibilityService.buildDiagnosticClipboardPayload(context)
-                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                         val clip = ClipData.newPlainText("OrderMaster UI Diagnostic", payload)
-                        clipboard.setPrimaryClip(clip)
+                        clipboard?.setPrimaryClip(clip)
                         lastSnapshotTimestampMs = RapidoAccessibilityService.getLastSnapshotCapturedAtMs()
                         val feedback = if (hasLiveSnapshot) {
                             "Sanitized Rapido UI snapshot copied to clipboard."

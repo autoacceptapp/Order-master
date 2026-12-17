@@ -31,6 +31,7 @@ import javax.crypto.Mac
 import javax.crypto.SecretKey
 import javax.crypto.spec.SecretKeySpec
 import javax.net.ssl.HttpsURLConnection
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -2335,6 +2336,8 @@ object LicenseManager {
                     Log.e(TAG, "Failed to submit action $actionType to $COLL_PENDING_ACTIONS: ${e.message}", e)
                     return@withContext Result.failure(e)
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to submit action $actionType to $COLL_PENDING_ACTIONS: ${e.message}", e)
                 return@withContext Result.failure(e)
@@ -2414,6 +2417,8 @@ object LicenseManager {
 
                 val finalSnap = try {
                     docRef.get().await()
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     Log.w(TAG, "Post-timeout final doc check failed for ${docRef.id}: ${e.message}")
                     null
@@ -2448,6 +2453,8 @@ object LicenseManager {
 
                 try {
                     refreshUserPassStatusFromServer(ctx)
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     Log.w(TAG, "Timeout recovery refresh failed: ${e.message}")
                 }
@@ -2665,6 +2672,8 @@ object LicenseManager {
             // 2. Attach/ensure real-time snapshot listener on users/{customUserId} (single authoritative read stream)
             try {
                 syncUserLicensingDocument(customUserId, currentUser.email)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Log.w(TAG, "Could not sync user licensing: ${e.message}")
                 hasLoadedTrial = true

@@ -1021,4 +1021,98 @@ class PlatformHardeningTest {
         assertTrue(manifestText.contains("android:scheme=\"https\""))
         assertTrue(manifestText.contains("android:scheme=\"ordermaster\""))
     }
+
+    @Test
+    fun `apk downloader tryAutoPromptInstall deduplicates repeated prompts for same path`() {
+        val apkFile = java.io.File(context.cacheDir, "dedup_update_${System.nanoTime()}.apk")
+        apkFile.writeText("PLACEHOLDER_APK_BYTES")
+        try {
+            var signatureChecks = 0
+            ApkDownloader.installedSignatureSha256ProviderForTesting = { "" }
+            ApkDownloader.packageArchiveInfoProviderForTesting = { _, _ ->
+                signatureChecks++
+                null
+            }
+
+            // First call invokes promptInstall path (blocks on fail-closed sig check, returns false)
+            assertFalse(ApkDownloader.tryAutoPromptInstall(context, apkFile))
+            // Verify signature check ran via installedSignatureSha256ProviderForTesting or early exit;
+            // Second call for the same path MUST be skipped before touching signature verification or installer
+            ApkDownloader.installedSignatureSha256ProviderForTesting = {
+                throw AssertionError("Second tryAutoPromptInstall must be deduplicated before calling promptInstall")
+            }
+            assertFalse(ApkDownloader.tryAutoPromptInstall(context, apkFile))
+
+            // Explicit cancelDownload clears deduplication cache for future downloads
+            ApkDownloader.cancelDownload(context)
+            if (!apkFile.exists()) {
+                apkFile.writeText("PLACEHOLDER_APK_BYTES")
+            }
+            var promptReached = false
+            ApkDownloader.installedSignatureSha256ProviderForTesting = {
+                promptReached = true
+                ""
+            }
+            assertFalse(ApkDownloader.tryAutoPromptInstall(context, apkFile))
+            assertTrue("Expected cancelDownload to clear autoPromptedApkPaths", promptReached)
+        } finally {
+            ApkDownloader.installedSignatureSha256ProviderForTesting = null
+            ApkDownloader.packageArchiveInfoProviderForTesting = null
+            apkFile.delete()
+            ApkDownloader.cancelDownload(context)
+        }
+    }
+
+    @Test
+    fun `rapido service skips duplicate coordinate tap when compose click dismisses overlay cleanly`() {
+        val controller = Robolectric.buildService(RapidoAccessibilityService::class.java).create()
+        val service = controller.get()
+        try {
+            val cardBounds = android.graphics.Rect(0, 400, 1080, 1200)
+
+            // 1. Empty roots (overlay dismissed cleanly after ACTION_CLICK) MUST skip coordinate tap
+            assertTrue(
+                service.shouldSkipCoordinateFallbackAfterComposeClick(
+                    postComposeRoots = emptyList(),
+                    liveCardBounds = cardBounds
+                )
+            )
+
+            // 2. Active offer node present and still enabled inside card bounds -> allow coordinate fallback
+            val rootEnabled = android.view.accessibility.AccessibilityNodeInfo.obtain()
+            val offerTextNode = android.view.accessibility.AccessibilityNodeInfo.obtain().apply {
+                text = "₹145 2.0 km Accept"
+                setBoundsInScreen(cardBounds)
+            }
+            val acceptBtnEnabled = android.view.accessibility.AccessibilityNodeInfo.obtain().apply {
+                text = "Accept"
+                isEnabled = true
+                isClickable = true
+                setBoundsInScreen(android.graphics.Rect(100, 1000, 980, 1140))
+            }
+            Shadows.shadowOf(rootEnabled).apply {
+                addChild(offerTextNode)
+                addChild(acceptBtnEnabled)
+            }
+            assertFalse(
+                service.shouldSkipCoordinateFallbackAfterComposeClick(
+                    postComposeRoots = listOf(rootEnabled),
+                    liveCardBounds = cardBounds
+                )
+            )
+
+            // 3. Accept button present inside card bounds but now disabled -> skip coordinate fallback
+            acceptBtnEnabled.isEnabled = false
+            assertTrue(
+                service.shouldSkipCoordinateFallbackAfterComposeClick(
+                    postComposeRoots = listOf(rootEnabled),
+                    liveCardBounds = cardBounds
+                )
+            )
+            @Suppress("DEPRECATION")
+            rootEnabled.recycle()
+        } finally {
+            controller.destroy()
+        }
+    }
 }

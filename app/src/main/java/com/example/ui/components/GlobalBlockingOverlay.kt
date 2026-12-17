@@ -360,12 +360,12 @@ private fun UserBannedContent(
 
                         IconButton(
                             onClick = {
-                                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                                 val clip = ClipData.newPlainText("Profile ID", customUserId)
-                                clipboard.setPrimaryClip(clip)
+                                clipboard?.setPrimaryClip(clip)
                                 Toast.makeText(context, "Profile ID Copied", Toast.LENGTH_SHORT).show()
                             },
-                            modifier = Modifier.size(36.dp)
+                            modifier = Modifier.size(48.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.Default.ContentCopy,

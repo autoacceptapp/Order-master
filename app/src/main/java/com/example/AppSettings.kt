@@ -78,6 +78,18 @@ data class ActivityLogEntry(
     val evaluation: RideEvaluation? = null
 )
 
+enum class OrderPriorityMode(val title: String, val subtitle: String) {
+    SMART_PROFIT("Smart Profit", "Fare + ₹/km + Nearest Pickup"),
+    HIGHEST_FARE("Highest Fare", "Sabse Zyada Kiraya Pehle"),
+    LOWEST_PICKUP("Nearest Pickup", "Sabse Paas Customer Pehle");
+
+    companion object {
+        fun fromName(raw: String?): OrderPriorityMode {
+            return entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: SMART_PROFIT
+        }
+    }
+}
+
 @Immutable
 data class SettingsState(
     val isAutoAcceptEnabled: Boolean = false,
@@ -100,6 +112,9 @@ data class SettingsState(
     val speechPitch: Float = AppSettings.DEFAULT_SPEECH_PITCH,
     val isFloatingOverlayEnabled: Boolean = false,
     val isAutoClickEnabled: Boolean = false,
+    val isAutoRejectEnabled: Boolean = AppSettings.DEFAULT_AUTO_REJECT_ENABLED,
+    val orderPriorityMode: OrderPriorityMode = AppSettings.DEFAULT_ORDER_PRIORITY_MODE,
+    val isAdaptiveClickEnabled: Boolean = AppSettings.DEFAULT_ADAPTIVE_CLICK_ENABLED,
     val lastAcceptedFare: Double? = null,
     val activePassType: String? = null,
     val passExpiryTimestamp: Long = 0L,
@@ -163,6 +178,9 @@ object AppSettings {
     private const val FKEY_OVERLAY_ENABLED = "user_overlay_enabled"
     private const val FKEY_AUTO_CLICK_ENABLED = "user_auto_click_enabled"
     private const val FKEY_CLICK_DELAY_MS = "user_click_delay_ms"
+    private const val FKEY_AUTO_REJECT_ENABLED = "user_auto_reject_enabled"
+    private const val FKEY_ORDER_PRIORITY_MODE = "user_order_priority_mode"
+    private const val FKEY_ADAPTIVE_CLICK_ENABLED = "user_adaptive_click_enabled"
     private const val FKEY_USER_CUSTOMIZED_PREFIX = "customized_"
 
     private val ALLOWED_LOCAL_UI_KEYS = setOf(
@@ -221,6 +239,9 @@ object AppSettings {
     const val DEFAULT_SPEECH_PITCH = 1.0f
     const val DEFAULT_FLOATING_OVERLAY_ENABLED = false
     const val DEFAULT_AUTO_CLICK_ENABLED = false
+    const val DEFAULT_AUTO_REJECT_ENABLED = false
+    val DEFAULT_ORDER_PRIORITY_MODE = OrderPriorityMode.SMART_PROFIT
+    const val DEFAULT_ADAPTIVE_CLICK_ENABLED = true
 
     // Reactive StateFlows for granular Fare observation (RAM-only)
     private val _minFareFlow = MutableStateFlow(RESTRICTED_MIN_FARE)
@@ -331,6 +352,9 @@ object AppSettings {
             speechPitch = DEFAULT_SPEECH_PITCH,
             isFloatingOverlayEnabled = DEFAULT_FLOATING_OVERLAY_ENABLED,
             isAutoClickEnabled = DEFAULT_AUTO_CLICK_ENABLED,
+            isAutoRejectEnabled = DEFAULT_AUTO_REJECT_ENABLED,
+            orderPriorityMode = DEFAULT_ORDER_PRIORITY_MODE,
+            isAdaptiveClickEnabled = DEFAULT_ADAPTIVE_CLICK_ENABLED,
             lastAcceptedFare = null,
             activePassType = null,
             passExpiryTimestamp = 0L,
@@ -418,6 +442,9 @@ object AppSettings {
     @Volatile private var rawVoiceEnabled: Boolean = DEFAULT_VOICE_ANNOUNCER_ENABLED
     @Volatile private var rawOverlayEnabled: Boolean = DEFAULT_FLOATING_OVERLAY_ENABLED
     @Volatile private var rawAutoClickEnabled: Boolean = DEFAULT_AUTO_CLICK_ENABLED
+    @Volatile private var rawAutoRejectEnabled: Boolean = DEFAULT_AUTO_REJECT_ENABLED
+    @Volatile private var rawOrderPriorityMode: OrderPriorityMode = DEFAULT_ORDER_PRIORITY_MODE
+    @Volatile private var rawAdaptiveClickEnabled: Boolean = DEFAULT_ADAPTIVE_CLICK_ENABLED
 
     fun publishEffectiveSettings(context: Context? = appContextRef) {
         val ctx = context ?: appContextRef
@@ -478,10 +505,14 @@ object AppSettings {
                     isDestinationBlacklistEnabled = effBlacklist,
                     isVoiceAnnouncerEnabled = effVoice,
                     isFloatingOverlayEnabled = effOverlay,
-                    isAutoClickEnabled = effAutoClick
+                    isAutoClickEnabled = effAutoClick,
+                    isAutoRejectEnabled = rawAutoRejectEnabled,
+                    orderPriorityMode = rawOrderPriorityMode,
+                    isAdaptiveClickEnabled = rawAdaptiveClickEnabled
                 )
             }
         }
+        SmartOptimizationEngine.refreshRecommendations(_settingsState.value)
     }
 
     /**
@@ -658,6 +689,9 @@ object AppSettings {
         val overlayOn = fPrefs.getBoolean(FKEY_OVERLAY_ENABLED, DEFAULT_FLOATING_OVERLAY_ENABLED)
         val autoClickOn = fPrefs.getBoolean(FKEY_AUTO_CLICK_ENABLED, DEFAULT_AUTO_CLICK_ENABLED)
         val clickDelay = fPrefs.getLong(FKEY_CLICK_DELAY_MS, DEFAULT_CLICK_DELAY_MS).coerceAtLeast(100L)
+        val autoRejectOn = fPrefs.getBoolean(FKEY_AUTO_REJECT_ENABLED, DEFAULT_AUTO_REJECT_ENABLED)
+        val priorityMode = OrderPriorityMode.fromName(fPrefs.getString(FKEY_ORDER_PRIORITY_MODE, null))
+        val adaptiveClickOn = fPrefs.getBoolean(FKEY_ADAPTIVE_CLICK_ENABLED, DEFAULT_ADAPTIVE_CLICK_ENABLED)
 
         synchronized(settingsLock) {
             autoAcceptEnabled = userAutoAccept
@@ -673,6 +707,9 @@ object AppSettings {
             rawVoiceEnabled = voiceOn
             rawOverlayEnabled = overlayOn
             rawAutoClickEnabled = autoClickOn
+            rawAutoRejectEnabled = autoRejectOn
+            rawOrderPriorityMode = priorityMode
+            rawAdaptiveClickEnabled = adaptiveClickOn
 
             _minFareFlow.value = minFareVal
             _maxFareFlow.value = maxFareVal
@@ -686,7 +723,10 @@ object AppSettings {
                     maxDropDistance = maxDropVal,
                     clickDelayMs = clickDelay,
                     minPerKmRate = minRateVal,
-                    blockedLocations = blockedList
+                    blockedLocations = blockedList,
+                    isAutoRejectEnabled = autoRejectOn,
+                    orderPriorityMode = priorityMode,
+                    isAdaptiveClickEnabled = adaptiveClickOn
                 )
             }
             publishEffectiveSettings(context)
@@ -704,6 +744,7 @@ object AppSettings {
 
         val prefs = getPrefs(appCtx)
         loadUserFilterPreferencesIntoRam(appCtx)
+        SmartOptimizationEngine.init(appCtx)
 
         // Load ONLY safe, purely local UI preferences
         val hasSelectedLang = prefs.getBoolean(KEY_LANGUAGE_SELECTED, false) || prefs.contains(KEY_APP_LANGUAGE)
@@ -1286,6 +1327,9 @@ object AppSettings {
             rawVoiceEnabled = DEFAULT_VOICE_ANNOUNCER_ENABLED
             rawOverlayEnabled = DEFAULT_FLOATING_OVERLAY_ENABLED
             rawAutoClickEnabled = DEFAULT_AUTO_CLICK_ENABLED
+            rawAutoRejectEnabled = DEFAULT_AUTO_REJECT_ENABLED
+            rawOrderPriorityMode = DEFAULT_ORDER_PRIORITY_MODE
+            rawAdaptiveClickEnabled = DEFAULT_ADAPTIVE_CLICK_ENABLED
 
             _minFareFlow.value = RESTRICTED_MIN_FARE
             _maxFareFlow.value = DEFAULT_MAX_FARE
@@ -1306,6 +1350,9 @@ object AppSettings {
                     clickDelayMs = DEFAULT_CLICK_DELAY_MS,
                     minPerKmRate = DEFAULT_MIN_PER_KM_RATE,
                     blockedLocations = emptyList(),
+                    isAutoRejectEnabled = DEFAULT_AUTO_REJECT_ENABLED,
+                    orderPriorityMode = DEFAULT_ORDER_PRIORITY_MODE,
+                    isAdaptiveClickEnabled = DEFAULT_ADAPTIVE_CLICK_ENABLED,
                     activePassType = null,
                     passExpiryTimestamp = 0L,
                     unlockedFeatures = emptyMap(),
@@ -1775,6 +1822,45 @@ object AppSettings {
         val next = !isAutoClickEnabled(context)
         setAutoClickEnabled(context, next)
         return isAutoClickEnabled(context)
+    }
+
+    fun isAutoRejectEnabled(context: Context? = appContextRef): Boolean = rawAutoRejectEnabled
+
+    fun setAutoRejectEnabled(context: Context, enabled: Boolean) {
+        synchronized(settingsLock) {
+            rawAutoRejectEnabled = enabled
+            publishEffectiveSettings(context)
+        }
+        persistUserFilterPref(context, FKEY_AUTO_REJECT_ENABLED) { putBoolean(FKEY_AUTO_REJECT_ENABLED, enabled) }
+    }
+
+    fun getOrderPriorityMode(context: Context? = appContextRef): OrderPriorityMode = rawOrderPriorityMode
+
+    fun setOrderPriorityMode(context: Context, mode: OrderPriorityMode) {
+        synchronized(settingsLock) {
+            rawOrderPriorityMode = mode
+            publishEffectiveSettings(context)
+        }
+        persistUserFilterPref(context, FKEY_ORDER_PRIORITY_MODE) { putString(FKEY_ORDER_PRIORITY_MODE, mode.name) }
+    }
+
+    fun isAdaptiveClickEnabled(context: Context? = appContextRef): Boolean = rawAdaptiveClickEnabled
+
+    fun setAdaptiveClickEnabled(context: Context, enabled: Boolean) {
+        synchronized(settingsLock) {
+            rawAdaptiveClickEnabled = enabled
+            publishEffectiveSettings(context)
+        }
+        persistUserFilterPref(context, FKEY_ADAPTIVE_CLICK_ENABLED) { putBoolean(FKEY_ADAPTIVE_CLICK_ENABLED, enabled) }
+    }
+
+    fun setClickDelayMs(context: Context, delayMs: Long) {
+        val clamped = delayMs.coerceIn(300L, 2000L)
+        synchronized(settingsLock) {
+            _settingsState.update { it.copy(clickDelayMs = clamped) }
+        }
+        persistUserFilterPref(context, FKEY_CLICK_DELAY_MS) { putLong(FKEY_CLICK_DELAY_MS, clamped) }
+        SmartOptimizationEngine.refreshRecommendations(_settingsState.value)
     }
 
     fun hasActiveEvaluationFilter(context: Context): Boolean {
@@ -2334,6 +2420,7 @@ object AppSettings {
      * structured order history entries for the Order History screen.
      */
     fun recordEvaluation(context: Context, evaluation: RideEvaluation) {
+        runCatching { SmartOptimizationEngine.recordEvaluationOutcome(context, evaluation) }
         appScope.launch {
             evaluationMutex.withLock {
                 val sanitizedEvaluation = evaluation.copy(

@@ -25,6 +25,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -108,6 +109,7 @@ fun CockpitSectionHeader(
                 color = accentColor.copy(alpha = 0.12f),
                 border = BorderStroke(1.dp, accentColor.copy(alpha = 0.35f)),
                 modifier = Modifier
+                    .minimumInteractiveComponentSize()
                     .heightIn(min = 32.dp)
                     .clip(RoundedCornerShape(8.dp))
                     .clickable(onClick = onAction)

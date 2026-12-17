@@ -121,6 +121,8 @@ fun OrderHistoryScreen(
     val adErrorMessage by RewardedAdManager.lastErrorMessage.collectAsState()
     val hasAdFailure = (isAdNoFill || isAdFailed) && !isAdLoading && !RewardedAdManager.isAdLoaded()
 
+    var isClaimingReward by remember { mutableStateOf(false) }
+
     val handleWatchAd: () -> Unit = {
         var act: Activity? = null
         var ctx = context
@@ -135,25 +137,31 @@ fun OrderHistoryScreen(
             Toast.makeText(context, "Activity unavailable to display ad.", Toast.LENGTH_SHORT).show()
         } else if (RewardedAdManager.isAdLoaded()) {
             RewardedAdManager.showAd(act) {
+                if (isClaimingReward) return@showAd
+                isClaimingReward = true
                 coroutineScope.launch {
-                    Toast.makeText(context, "Video completed! Claiming 5 Points...", Toast.LENGTH_SHORT).show()
-                    val result = LicenseManager.claimAdReward()
-                    result.fold(
-                        onSuccess = { newBal ->
-                            Toast.makeText(
-                                context,
-                                "🎉 5 Points claimed successfully! New Balance: $newBal pts",
-                                Toast.LENGTH_LONG
-                            ).show()
-                        },
-                        onFailure = { err ->
-                            Toast.makeText(
-                                context,
-                                "Failed to claim points: ${err.message ?: "Unknown error"}",
-                                Toast.LENGTH_SHORT
-                            ).show()
-                        }
-                    )
+                    try {
+                        Toast.makeText(context, "Video completed! Claiming 5 Points...", Toast.LENGTH_SHORT).show()
+                        val result = LicenseManager.claimAdReward()
+                        result.fold(
+                            onSuccess = { newBal ->
+                                Toast.makeText(
+                                    context,
+                                    "🎉 5 Points claimed successfully! New Balance: $newBal pts",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            },
+                            onFailure = { err ->
+                                Toast.makeText(
+                                    context,
+                                    "Failed to claim points: ${err.message ?: "Unknown error"}",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        )
+                    } finally {
+                        isClaimingReward = false
+                    }
                 }
             }
         } else {

@@ -31,6 +31,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -587,6 +589,10 @@ class PaymentVerificationRepository(
     private var lastContext: Context? = null
     @Volatile
     private var lastAutoRecheckElapsedMs: Long = 0L
+    @Volatile
+    private var lastHomeSilentCheckElapsedMs: Long = 0L
+    private val claimMutex = Mutex()
+    private val homeSilentCheckMutex = Mutex()
     private val repoScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
 
     internal data class PersistedPendingUtr(
@@ -1082,7 +1088,7 @@ class PaymentVerificationRepository(
      */
     suspend fun checkPersistedPendingSilentlyForHome(context: Context): PassTier? = withContext(Dispatchers.IO) {
         lastContext = context.applicationContext
-        val persisted = loadPersistedPendingUtr(context) ?: return@withContext null
+        loadPersistedPendingUtr(context) ?: return@withContext null
         val currentUid = try {
             FirebaseAuth.getInstance().currentUser?.uid
         } catch (_: Exception) {
@@ -1093,80 +1099,91 @@ class PaymentVerificationRepository(
             return@withContext null
         }
 
-        return@withContext try {
-            val pendingDocRef = firestore.collection(COLL_PENDING_VERIFICATIONS).document(persisted.utr)
-            val snap = withTimeoutOrNull(FIRESTORE_READ_TIMEOUT_MS) {
-                try {
-                    pendingDocRef.get(Source.SERVER).await()
-                } catch (_: Exception) {
-                    pendingDocRef.get().await()
-                }
+        return@withContext homeSilentCheckMutex.withLock {
+            val persisted = loadPersistedPendingUtr(context) ?: return@withLock null
+            val nowElapsed = android.os.SystemClock.elapsedRealtime()
+            if (lastHomeSilentCheckElapsedMs > 0L && (nowElapsed - lastHomeSilentCheckElapsedMs) < 3_000L) {
+                return@withLock null
             }
-            if (snap != null && snap.exists()) {
-                val isUsed = snap.getBoolean("isUsed") ?: false
-                val status = snap.getString("status") ?: ""
-                val amount = snap.getLong("amount") ?: persisted.tier.effectivePriceInInr().toLong()
-                val claimedBy = snap.getString("claimedByUserId")
-                val docOwnerId = snap.getString("uid")
-                val docTierId = snap.getString("passTier")
-                val resolvedTierId = snap.getString("resolvedPassTier")
-                val autoAdjustedFromRaw = snap.get("autoAdjustedFromRequestedTier")
+            lastHomeSilentCheckElapsedMs = nowElapsed
 
-                when (evaluateUtrSnapshot(status, isUsed, claimedBy, docOwnerId, userId, currentUid)) {
-                    UtrSnapshotDecision.VERIFIED_READY_TO_CLAIM -> {
-                        val claimResult = executeSuspendClaimTransaction(
-                            cleanUtr = persisted.utr,
-                            preferredTier = persisted.tier,
-                            context = context
-                        )
-                        if (claimResult is PassManager.VerificationResult.Success) {
-                            clearPersistedPendingUtr(context)
-                            return@withContext claimResult.passTier
-                        }
+            try {
+                val pendingDocRef = firestore.collection(COLL_PENDING_VERIFICATIONS).document(persisted.utr)
+                val snap = withTimeoutOrNull(FIRESTORE_READ_TIMEOUT_MS) {
+                    try {
+                        pendingDocRef.get(Source.SERVER).await()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        pendingDocRef.get().await()
                     }
-                    UtrSnapshotDecision.APPROVED_ALREADY_APPLIED -> {
-                        val (serverTier, _) = LicenseManager.refreshUserPassStatusFromServer(context)
-                        val resolution = resolveApprovedSnapshot(
-                            amount = amount,
-                            resolvedPassTierId = resolvedTierId,
-                            docPassTierId = docTierId,
-                            autoAdjustedFromRaw = autoAdjustedFromRaw,
-                            requestedTier = persisted.tier,
-                            serverTier = serverTier
-                        )
-                        clearPersistedPendingUtr(context)
-                        return@withContext resolution?.passTier ?: serverTier ?: persisted.tier
-                    }
-                    UtrSnapshotDecision.ALREADY_CLAIMED_BY_OTHER -> {
-                        clearPersistedPendingUtr(context)
-                    }
-                    UtrSnapshotDecision.REJECTED -> {
-                        val rawErr = snap.getString("errorMessage")
-                        val errCode = snap.getString("errorCode")
-                        val decision = classifyVerificationRejection(rawErr, errCode)
-                        if (decision.isTerminal) {
-                            clearPersistedPendingUtr(context)
-                        }
-                    }
-                    UtrSnapshotDecision.PENDING -> Unit
                 }
-            }
+                if (snap != null && snap.exists()) {
+                    val isUsed = snap.getBoolean("isUsed") ?: false
+                    val status = snap.getString("status") ?: ""
+                    val amount = snap.getLong("amount") ?: persisted.tier.effectivePriceInInr().toLong()
+                    val claimedBy = snap.getString("claimedByUserId")
+                    val docOwnerId = snap.getString("uid")
+                    val docTierId = snap.getString("passTier")
+                    val resolvedTierId = snap.getString("resolvedPassTier")
+                    val autoAdjustedFromRaw = snap.get("autoAdjustedFromRequestedTier")
 
-            // Fallback check directly on users/{uid}
-            val (serverTier, serverExpiry) = LicenseManager.refreshUserPassStatusFromServer(context)
-            val now = LicenseManager.getCurrentServerTimeMs()
-            if (serverTier != null && serverExpiry > now &&
-                (serverTier == persisted.tier || (persisted.tier.isProPass && serverTier.isProPass))
-            ) {
-                clearPersistedPendingUtr(context)
-                return@withContext serverTier
+                    when (evaluateUtrSnapshot(status, isUsed, claimedBy, docOwnerId, userId, currentUid)) {
+                        UtrSnapshotDecision.VERIFIED_READY_TO_CLAIM -> {
+                            val claimResult = executeSuspendClaimTransaction(
+                                cleanUtr = persisted.utr,
+                                preferredTier = persisted.tier,
+                                context = context
+                            )
+                            if (claimResult is PassManager.VerificationResult.Success) {
+                                clearPersistedPendingUtr(context)
+                                return@withLock claimResult.passTier
+                            }
+                        }
+                        UtrSnapshotDecision.APPROVED_ALREADY_APPLIED -> {
+                            val (serverTier, _) = LicenseManager.refreshUserPassStatusFromServer(context)
+                            val resolution = resolveApprovedSnapshot(
+                                amount = amount,
+                                resolvedPassTierId = resolvedTierId,
+                                docPassTierId = docTierId,
+                                autoAdjustedFromRaw = autoAdjustedFromRaw,
+                                requestedTier = persisted.tier,
+                                serverTier = serverTier
+                            )
+                            clearPersistedPendingUtr(context)
+                            return@withLock resolution?.passTier ?: serverTier ?: persisted.tier
+                        }
+                        UtrSnapshotDecision.ALREADY_CLAIMED_BY_OTHER -> {
+                            clearPersistedPendingUtr(context)
+                        }
+                        UtrSnapshotDecision.REJECTED -> {
+                            val rawErr = snap.getString("errorMessage")
+                            val errCode = snap.getString("errorCode")
+                            val decision = classifyVerificationRejection(rawErr, errCode)
+                            if (decision.isTerminal) {
+                                clearPersistedPendingUtr(context)
+                            }
+                        }
+                        UtrSnapshotDecision.PENDING -> Unit
+                    }
+                }
+
+                // Fallback check directly on users/{uid}
+                val (serverTier, serverExpiry) = LicenseManager.refreshUserPassStatusFromServer(context)
+                val now = LicenseManager.getCurrentServerTimeMs()
+                if (serverTier != null && serverExpiry > now &&
+                    (serverTier == persisted.tier || (persisted.tier.isProPass && serverTier.isProPass))
+                ) {
+                    clearPersistedPendingUtr(context)
+                    return@withLock serverTier
+                }
+                null
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.d(TAG, "Silent home pending recheck skipped: ${e.message}")
+                null
             }
-            null
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Log.d(TAG, "Silent home pending recheck skipped: ${e.message}")
-            null
         }
     }
 
@@ -1593,6 +1610,8 @@ class PaymentVerificationRepository(
                             )
                         ).await()
                         true
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (e: Exception) {
                         Log.w(TAG, "Recording pending verification ignored or suppressed: ${e.message}")
                         true
@@ -1719,6 +1738,8 @@ class PaymentVerificationRepository(
                     )
                 }
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e(TAG, "verifyUtrDetailed failed for $cleanUtr: ${e.message}", e)
             val msg = e.localizedMessage ?: "Network or verification error. Please retry."
@@ -1747,42 +1768,53 @@ class PaymentVerificationRepository(
                 else -> PassManager.VerificationResult.Error(decision.message)
             }
         }
-        try {
-            val result = LicenseManager.activatePassViaPayment(tier, cleanUtr)
-            if (result.isSuccess) {
-                val (serverTier, serverExpiry) = LicenseManager.refreshUserPassStatusFromServer(context)
-                val now = LicenseManager.getCurrentServerTimeMs()
-                val finalExpiryTimestamp = resolveActivatedExpiryTimestamp(
-                    tier = tier,
-                    serverTier = serverTier,
-                    serverExpiry = serverExpiry,
-                    activePassExpiry = LicenseManager.activePassInfo.value?.expiryTimestamp ?: 0L,
-                    removeAdsExpiry = LicenseManager.removeAdsExpiryMs.value,
-                    now = now
+        claimMutex.withLock {
+            val existingSuccess = _verificationState.value as? PaymentVerificationState.Success
+            if (existingSuccess != null && existingSuccess.utr == cleanUtr) {
+                return@withLock PassManager.VerificationResult.Success(
+                    existingSuccess.resolvedPassTier,
+                    existingSuccess.expiryTimestamp
                 )
-
-                withContext(NonCancellable + Dispatchers.Main) {
-                    AppSettings.addLog(
-                        title = "Pass Activated",
-                        message = "${tier.title} activated via UTR $cleanUtr. Valid for ${tier.durationDays} day(s).",
-                        severity = LogSeverity.MATCH_ACCEPTED
-                    )
-                }
-
-                PassManager.VerificationResult.Success(tier, finalExpiryTimestamp)
-            } else {
-                val err = result.exceptionOrNull()
-                val msg = err?.message ?: "Action Queue verification failed"
-                mapFailureMessage(msg)
             }
-        } catch (e: Exception) {
-            val msg = e.message ?: ""
-            val mapped = mapFailureMessage(msg)
-            if (mapped is PassManager.VerificationResult.Error) {
-                Log.e(TAG, "Zero-Trust Action Queue claim failed: $msg", e)
-                PassManager.VerificationResult.Error("Verification failed: $msg")
-            } else {
-                mapped
+            try {
+                val result = LicenseManager.activatePassViaPayment(tier, cleanUtr)
+                if (result.isSuccess) {
+                    val (serverTier, serverExpiry) = LicenseManager.refreshUserPassStatusFromServer(context)
+                    val now = LicenseManager.getCurrentServerTimeMs()
+                    val finalExpiryTimestamp = resolveActivatedExpiryTimestamp(
+                        tier = tier,
+                        serverTier = serverTier,
+                        serverExpiry = serverExpiry,
+                        activePassExpiry = LicenseManager.activePassInfo.value?.expiryTimestamp ?: 0L,
+                        removeAdsExpiry = LicenseManager.removeAdsExpiryMs.value,
+                        now = now
+                    )
+
+                    withContext(NonCancellable + Dispatchers.Main) {
+                        AppSettings.addLog(
+                            title = "Pass Activated",
+                            message = "${tier.title} activated via UTR $cleanUtr. Valid for ${tier.durationDays} day(s).",
+                            severity = LogSeverity.MATCH_ACCEPTED
+                        )
+                    }
+
+                    PassManager.VerificationResult.Success(tier, finalExpiryTimestamp)
+                } else {
+                    val err = result.exceptionOrNull()
+                    val msg = err?.message ?: "Action Queue verification failed"
+                    mapFailureMessage(msg)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val msg = e.message ?: ""
+                val mapped = mapFailureMessage(msg)
+                if (mapped is PassManager.VerificationResult.Error) {
+                    Log.e(TAG, "Zero-Trust Action Queue claim failed: $msg", e)
+                    PassManager.VerificationResult.Error("Verification failed: $msg")
+                } else {
+                    mapped
+                }
             }
         }
     }
@@ -1972,7 +2004,11 @@ class PaymentVerificationRepository(
         isImmediate: Boolean,
         preferredTier: PassTier?,
         firebaseUid: String = userId
-    ) {
+    ) = claimMutex.withLock {
+        val currentState = _verificationState.value
+        if (currentState is PaymentVerificationState.Success && currentState.utr == utr) {
+            return@withLock
+        }
         try {
             val passTier = preferredTier ?: mapAmountToPassTier(amount)
             if (passTier == null) {
@@ -1982,7 +2018,7 @@ class PaymentVerificationRepository(
                     canRetry = true,
                     utr = utr
                 )
-                return
+                return@withLock
             }
             val actionResult = LicenseManager.activatePassViaPayment(passTier, utr)
             if (actionResult.isFailure) {
@@ -1998,7 +2034,7 @@ class PaymentVerificationRepository(
                         preferredTier = passTier
                     )
                 }
-                return
+                return@withLock
             }
 
             val (serverTier, serverExpiry) = LicenseManager.refreshUserPassStatusFromServer(context)
@@ -2036,6 +2072,8 @@ class PaymentVerificationRepository(
 
             Log.i(TAG, "Successfully claimed UTR $utr via Action Queue for user $userId. Unlocked until $newExpiryTimestamp.")
 
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e(TAG, "Error executing claim for UTR $utr", e)
             _verificationState.value = PaymentVerificationState.Error(

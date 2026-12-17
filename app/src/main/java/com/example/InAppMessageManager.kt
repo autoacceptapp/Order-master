@@ -19,6 +19,7 @@ import com.google.firebase.firestore.ListenerRegistration
 import com.google.firebase.firestore.Query
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -92,6 +93,7 @@ object InAppMessageManager {
     // Queue of pending messages to display sequentially
     private val pendingQueue = mutableListOf<InAppMessage>()
     private val queueLock = Any()
+    private var nextMessageJob: Job? = null
 
     private fun isFirebaseReady(context: Context): Boolean {
         if (FirebaseApp.getApps(context).isNotEmpty()) return true
@@ -439,13 +441,16 @@ object InAppMessageManager {
         }
 
         // Step 2: Debounce popping the next queued message by 300ms to allow Compose dialog exit transition to finish cleanly
-        scope.launch(Dispatchers.Main) {
+        nextMessageJob?.cancel()
+        nextMessageJob = scope.launch(Dispatchers.Main) {
             delay(300L)
             synchronized(queueLock) {
-                val next = pendingQueue.firstOrNull { !isMessageDismissed(it.id) }
-                if (next != null) {
-                    _activeMessage.value = next
-                    Log.d(TAG, "Popped next in-app message after debounce: ${next.id} - ${next.title}")
+                if (_activeMessage.value == null) {
+                    val next = pendingQueue.firstOrNull { !isMessageDismissed(it.id) }
+                    if (next != null) {
+                        _activeMessage.value = next
+                        Log.d(TAG, "Popped next in-app message after debounce: ${next.id} - ${next.title}")
+                    }
                 }
             }
         }
@@ -474,7 +479,8 @@ object InAppMessageManager {
         }
 
         if (shouldPromoteImmediately) {
-            scope.launch(Dispatchers.Main) {
+            nextMessageJob?.cancel()
+            nextMessageJob = scope.launch(Dispatchers.Main) {
                 delay(150L)
                 synchronized(queueLock) {
                     if (_activeMessage.value == null) {
@@ -487,6 +493,8 @@ object InAppMessageManager {
     }
 
     private fun clearPendingQueueInMemory() {
+        nextMessageJob?.cancel()
+        nextMessageJob = null
         synchronized(queueLock) {
             pendingQueue.clear()
             _activeMessage.value = null
@@ -658,6 +666,8 @@ object InAppMessageManager {
         stopGlobalMessageListener()
         stopUserMessageListener()
         bypassUiDelayForTesting = bypassUiDelay
+        nextMessageJob?.cancel()
+        nextMessageJob = null
         synchronized(queueLock) {
             pendingQueue.clear()
             _activeMessage.value = null

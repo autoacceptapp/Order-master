@@ -40,7 +40,6 @@ import androidx.compose.material.icons.filled.Paid
 import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Stars
-import com.example.data.repository.AppConfig
 import com.example.data.repository.AppConfigRepository
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -118,7 +117,7 @@ fun ReferAndEarnScreen(
     val hasClaimedReferral by LicenseManager.hasClaimedReferral.collectAsState()
     val referralCount by LicenseManager.referralCount.collectAsState()
     val pendingInvite by ReferralManager.pendingInviteCode.collectAsState()
-    val appConfig by AppConfigRepository.observeAppConfig().collectAsState(initial = AppConfig())
+    val appConfig by AppConfigRepository.currentAppConfig.collectAsState()
 
     var inputCode by remember { mutableStateOf("") }
     var isSubmitting by remember { mutableStateOf(false) }
@@ -215,6 +214,7 @@ fun ReferAndEarnScreen(
                     successMessage = successMessage,
                     onSignInRequest = { showSignInSheet = true },
                     onSubmitCode = {
+                        if (isSubmitting) return@EnterReferralCodeCard
                         focusManager.clearFocus()
                         errorMessage = null
                         successMessage = null
@@ -1058,7 +1058,17 @@ private fun shareGeneral(context: Context, code: String, downloadUrl: String? = 
         putExtra(Intent.EXTRA_SUBJECT, "Order Master Invite")
         putExtra(Intent.EXTRA_TEXT, message)
     }
-    context.startActivity(Intent.createChooser(intent, "Share Invite Link via"))
+    try {
+        val chooser = Intent.createChooser(intent, "Share Invite Link via").apply {
+            if (context !is android.app.Activity) {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        }
+        context.startActivity(chooser)
+    } catch (_: Exception) {
+        copyReferralCode(context, code)
+        Toast.makeText(context, "No share app available — referral code copied!", Toast.LENGTH_SHORT).show()
+    }
 }
 
 /**
@@ -1076,6 +1086,9 @@ private fun shareOnWhatsApp(context: Context, code: String, downloadUrl: String?
         type = "text/plain"
         `package` = "com.whatsapp"
         putExtra(Intent.EXTRA_TEXT, message)
+        if (context !is android.app.Activity) {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
     }
     try {
         context.startActivity(intent)

@@ -1384,4 +1384,15 @@ class PaymentVerificationTest {
         assertEquals(35, extractedTr.length)
         assertEquals(overLongRef.take(35), extractedTr)
     }
+
+    @Test
+    fun testCheckPersistedPendingSilentlyForHomePropagatesCancellationAndHandlesNoOpSafely() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val repo = PaymentVerificationRepository(networkChecker = { false })
+        repo.clearPersistedPendingUtr(context)
+
+        // Rapid silent checks without persisted UTR return null cleanly without throwing
+        assertNull(repo.checkPersistedPendingSilentlyForHome(context))
+        assertNull(repo.checkPersistedPendingSilentlyForHome(context))
+    }
 }

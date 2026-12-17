@@ -7,9 +7,14 @@ import com.example.ActivityLogEntry
 import com.example.AppSettings
 import com.example.LicenseManager
 import com.example.LogSeverity
+import com.example.OrderPriorityMode
 import com.example.ParsedRideOffer
 import com.example.RideEvaluation
 import com.example.SettingsState
+import com.example.SmartEngineSnapshot
+import com.example.SmartOptimizationEngine
+import com.example.SmartOptimizationTip
+import com.example.SmartTipType
 import com.example.TTSManager
 import com.example.TargetRideOffer
 import com.example.TextAnalysisEngine
@@ -36,9 +41,10 @@ class OrderMasterViewModel(application: Application) : AndroidViewModel(applicat
     private val _ttsStatus = MutableStateFlow("TTS Ready")
     val ttsStatus: StateFlow<String> = _ttsStatus.asStateFlow()
 
-    // AppSettings states
+    // AppSettings & Smart Engine states
     val settingsState: StateFlow<SettingsState> = AppSettings.settingsState
     val liveLogs: StateFlow<List<ActivityLogEntry>> = AppSettings.logsFlow
+    val smartEngineSnapshot: StateFlow<SmartEngineSnapshot> = SmartOptimizationEngine.snapshot
 
     // History search and filter state
     private val _historySearchQuery = MutableStateFlow("")
@@ -191,6 +197,73 @@ class OrderMasterViewModel(application: Application) : AndroidViewModel(applicat
     fun toggleAutoClick(enabled: Boolean) {
         val app = getApplication<Application>()
         AppSettings.setAutoClickEnabled(app, enabled)
+    }
+
+    // --- Smart Order Engine Controls (Priority, Passive Skip, Self-Learning) ---
+    fun toggleAutoReject(enabled: Boolean) {
+        val app = getApplication<Application>()
+        AppSettings.setAutoRejectEnabled(app, enabled)
+        AppSettings.addLog(
+            title = if (enabled) "Auto-Dismiss Reject ON" else "Smart Passive Skip ON",
+            message = if (enabled) {
+                "Invalid order cards will be tapped Reject."
+            } else {
+                "Invalid cards skipped in 0ms without tapping Reject so best orders are never delayed."
+            },
+            severity = LogSeverity.INFO
+        )
+    }
+
+    fun setOrderPriorityMode(mode: OrderPriorityMode) {
+        val app = getApplication<Application>()
+        AppSettings.setOrderPriorityMode(app, mode)
+        AppSettings.addLog(
+            title = "Priority Mode: ${mode.title}",
+            message = "Multi-order ranking updated to ${mode.title} (${mode.subtitle}).",
+            severity = LogSeverity.INFO
+        )
+    }
+
+    fun toggleAdaptiveClick(enabled: Boolean) {
+        val app = getApplication<Application>()
+        AppSettings.setAdaptiveClickEnabled(app, enabled)
+    }
+
+    fun resetAdaptiveLearning() {
+        val app = getApplication<Application>()
+        SmartOptimizationEngine.resetLearning(app)
+        AppSettings.addLog(
+            title = "Smart Learning Reset",
+            message = "Adaptive click telemetry & win-rate stats cleared.",
+            severity = LogSeverity.INFO
+        )
+    }
+
+    fun applySmartTip(tip: SmartOptimizationTip) {
+        val app = getApplication<Application>()
+        when (tip.tipType) {
+            SmartTipType.DISABLE_AUTO_REJECT -> toggleAutoReject(false)
+            SmartTipType.REDUCE_ACCEPT_DELAY -> {
+                tip.suggestedLongValue?.let { AppSettings.setClickDelayMs(app, it) }
+            }
+            SmartTipType.LOWER_MIN_FARE -> {
+                tip.suggestedFloatValue?.let { AppSettings.setMinFare(app, it) }
+            }
+            SmartTipType.RAISE_PICKUP_LIMIT -> {
+                tip.suggestedFloatValue?.let { AppSettings.setMaxPickupDistance(app, it) }
+            }
+            SmartTipType.ADAPTIVE_GESTURE_LEARNED -> Unit
+        }
+        SmartOptimizationEngine.dismissTip(tip.id)
+        AppSettings.addLog(
+            title = "Smart Optimization Applied",
+            message = tip.title,
+            severity = LogSeverity.INFO
+        )
+    }
+
+    fun dismissSmartTip(tipId: String) {
+        SmartOptimizationEngine.dismissTip(tipId)
     }
 
     fun setVoiceLanguage(lang: String) {

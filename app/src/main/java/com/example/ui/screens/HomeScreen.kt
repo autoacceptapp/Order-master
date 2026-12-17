@@ -32,9 +32,12 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ClearAll
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
@@ -44,6 +47,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Radar
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material.icons.outlined.ElectricBolt
 import androidx.compose.material.icons.outlined.Sensors
@@ -117,6 +121,9 @@ import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material.icons.filled.TrendingUp
 import androidx.compose.material.icons.filled.Tune
 import com.example.FeatureIds
+import com.example.OrderPriorityMode
+import com.example.SmartEngineSnapshot
+import com.example.SmartOptimizationTip
 import com.example.data.PaymentVerificationRepository
 import com.example.data.PaymentVerificationState
 import com.example.ui.OrderMasterViewModel
@@ -160,6 +167,7 @@ fun HomeScreen(
     val orderHistory by viewModel.orderHistory.collectAsState()
     val totalOrdersCount by viewModel.totalOrdersCount.collectAsState()
     val acceptedOrdersCount by viewModel.acceptedOrdersCount.collectAsState()
+    val smartSnapshot by viewModel.smartEngineSnapshot.collectAsState()
     val userAuthState by GoogleAuthManager.userAuthState.collectAsState()
     val accessStatus by LicenseManager.accessStatus.collectAsState()
     val unlockedFeatures by LicenseManager.unlockedFeatures.collectAsState()
@@ -447,6 +455,27 @@ fun HomeScreen(
         }
 
         // =========================================================================================
+        // SMART SELF-LEARNING ENGINE & WIN RATE COCKPIT
+        // =========================================================================================
+        CockpitSectionHeader(
+            title = "SMART SELF-OPTIMIZER",
+            actionLabel = "Tune",
+            onAction = onNavigateToFilters
+        )
+
+        SmartEngineCockpitCard(
+            snapshot = smartSnapshot,
+            priorityMode = settingsState.orderPriorityMode,
+            isAutoRejectEnabled = settingsState.isAutoRejectEnabled,
+            onApplyTip = { tip ->
+                viewModel.applySmartTip(tip)
+                Toast.makeText(context, "Applied: ${tip.title}", Toast.LENGTH_SHORT).show()
+            },
+            onDismissTip = { tipId -> viewModel.dismissSmartTip(tipId) },
+            onOpenFilters = onNavigateToFilters
+        )
+
+        // =========================================================================================
         // ACTIVE FILTER RULES SNAPSHOT
         // =========================================================================================
         CockpitSectionHeader(
@@ -678,6 +707,174 @@ private fun HomeHelpSupportCard(
                 contentDescription = "Open Help & Support",
                 tint = MaterialTheme.colorScheme.onSurfaceVariant
             )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SmartEngineCockpitCard(
+    snapshot: SmartEngineSnapshot,
+    priorityMode: OrderPriorityMode,
+    isAutoRejectEnabled: Boolean,
+    onApplyTip: (SmartOptimizationTip) -> Unit,
+    onDismissTip: (String) -> Unit,
+    onOpenFilters: () -> Unit
+) {
+    val outcomeTotal = snapshot.confirmedCount + snapshot.missedTakenCount
+    CockpitSurfaceCard(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("home_smart_engine_card"),
+        borderColor = (if (!isAutoRejectEnabled) PrimaryEmerald else AmberBright).copy(alpha = 0.45f)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Speed,
+                        contentDescription = null,
+                        tint = PrimaryEmerald,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Text(
+                        text = snapshot.learnedStatusSummary,
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                CockpitStatusPill(
+                    text = "Rank: ${priorityMode.title}",
+                    color = BlueAccent
+                )
+                CockpitStatusPill(
+                    text = if (!isAutoRejectEnabled) "Passive Skip: 0ms" else "Auto-Reject ON",
+                    color = if (!isAutoRejectEnabled) PrimaryEmerald else AmberBright
+                )
+                CockpitStatusPill(
+                    text = if (outcomeTotal > 0) "${snapshot.winRatePercent}% Win Rate" else "Learning Speed",
+                    color = if (outcomeTotal > 0 && snapshot.winRatePercent < 60) AmberBright else PrimaryEmerald
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "Evaluated: ${snapshot.totalEvaluated}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    text = "Won: ${snapshot.confirmedCount}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = PrimaryEmerald
+                )
+                Text(
+                    text = "Missed: ${snapshot.missedTakenCount}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (snapshot.missedTakenCount > 0) AmberBright else MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    text = "Stalls: ${snapshot.stalledCount}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (snapshot.stalledCount > 0) ErrorLight else MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            val tip = snapshot.activeRecommendation
+            if (tip != null) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = AmberBright.copy(alpha = 0.12f),
+                    border = BorderStroke(1.dp, AmberBright.copy(alpha = 0.45f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("home_smart_tip_banner")
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = tip.title,
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.weight(1f)
+                            )
+                            IconButton(
+                                onClick = { onDismissTip(tip.id) },
+                                modifier = Modifier.testTag("smart_tip_dismiss_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = "Dismiss Smart Tip",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                        Text(
+                            text = tip.message,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            FilledTonalButton(
+                                onClick = { onApplyTip(tip) },
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("smart_tip_apply_button")
+                            ) {
+                                Text(
+                                    text = tip.actionLabel,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = onOpenFilters,
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            ) {
+                                Text("Filters")
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }

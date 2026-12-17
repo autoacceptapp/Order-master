@@ -342,6 +342,7 @@ fun FareFilterCard(
                                         shape = RoundedCornerShape(8.dp),
                                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                                         modifier = Modifier
+                                            .minimumInteractiveComponentSize()
                                             .heightIn(min = 36.dp)
                                             .testTag("${testTag}_unlock_button")
                                     ) {

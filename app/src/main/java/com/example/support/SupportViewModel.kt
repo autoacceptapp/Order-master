@@ -28,6 +28,7 @@ import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.ListenerRegistration
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -402,6 +403,8 @@ class SupportViewModel(application: Application) : AndroidViewModel(application)
                                 foundTierTitle = com.example.PassTier.fromId(docTier)?.title ?: docTier
                             }
                         }
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (e: Exception) {
                         Log.w(TAG, "Unable to query latest pending_verifications: ${e.message}")
                     }
@@ -426,6 +429,8 @@ class SupportViewModel(application: Application) : AndroidViewModel(application)
                         isRefreshingUtr = false
                     )
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Log.e(TAG, "refreshPaymentUtrDiagnostic error: ${e.message}", e)
                 _uiState.update {
@@ -513,6 +518,8 @@ class SupportViewModel(application: Application) : AndroidViewModel(application)
                         isSyncingPointsPass = false
                     )
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Log.w(TAG, "syncPointsAndPass warning: ${e.message}")
                 refreshPointsPassSnapshot()
@@ -561,6 +568,8 @@ class SupportViewModel(application: Application) : AndroidViewModel(application)
                         updateStatusMessage = msg
                     )
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 _uiState.update {
                     it.copy(
@@ -767,6 +776,8 @@ class SupportViewModel(application: Application) : AndroidViewModel(application)
                         ticketSubmitFeedback = "Aapka support ticket Admin ko bhej diya gaya hai! Jawab neeche 'Mere Support Tickets' me dikhega."
                     )
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to submit support ticket: ${e.message}", e)
                 _uiState.update {

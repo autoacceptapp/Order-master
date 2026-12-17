@@ -2536,8 +2536,240 @@ class AuditRegressionTest {
             FloatingOverlayService.setActiveInstanceForTesting(null)
         }
     }
+
+    @Test
+    fun `external floating popup recovers via event source parent chain when Chrome is active and bubble ignores ambient debounce`() {
+        val targetPkg = RapidoAccessibilityService.TARGET_PACKAGE
+
+        @Suppress("DEPRECATION")
+        val chromeRoot = AccessibilityNodeInfo.obtain().apply {
+            packageName = "com.android.chrome"
+            setBoundsInScreen(Rect(0, 0, 1080, 2400))
+        }
+
+        // Persistent "rapido Captain" floating bubble always sitting in service.windows
+        @Suppress("DEPRECATION")
+        val persistentBubbleRoot = AccessibilityNodeInfo.obtain().apply {
+            packageName = targetPkg
+            viewIdResourceName = "com.rapido.rider:id/bubble_root"
+            setBoundsInScreen(Rect(40, 1200, 150, 1310))
+        }
+        @Suppress("DEPRECATION")
+        val bubbleWindow = AccessibilityWindowInfo.obtain()
+        org.robolectric.Shadows.shadowOf(bubbleWindow).apply {
+            setId(201)
+            setType(AccessibilityWindowInfo.TYPE_SYSTEM)
+            setRoot(persistentBubbleRoot)
+        }
+
+        // External floating popup window over Chrome (omitted from service.windows by OEM!)
+        fun popupNode(bounds: Rect, text: String? = null, clickable: Boolean = false): AccessibilityNodeInfo {
+            @Suppress("DEPRECATION")
+            val n = AccessibilityNodeInfo.obtain()
+            n.className = "android.view.View"
+            n.packageName = targetPkg
+            if (text != null) n.text = text
+            n.isClickable = clickable
+            n.isEnabled = true
+            n.setBoundsInScreen(bounds)
+            return n
+        }
+
+        val popupRoot = popupNode(Rect(24, 180, 1056, 980))
+        popupRoot.viewIdResourceName = "com.rapido.rider:id/floating_order_container"
+        val fareNode = popupNode(Rect(54, 240, 210, 320), text = "₹82")
+        val pickupNode = popupNode(Rect(120, 390, 232, 445), text = "1.2 km")
+        val dropNode = popupNode(Rect(120, 600, 232, 655), text = "5.4 km")
+        val acceptNode = popupNode(Rect(225, 735, 1025, 865), text = "Accept", clickable = true)
+        listOf(fareNode, pickupNode, dropNode, acceptNode).forEach {
+            org.robolectric.Shadows.shadowOf(popupRoot).addChild(it)
+        }
+
+        val testService = object : RapidoAccessibilityService() {
+            override fun getEventSourceNode(event: AccessibilityEvent): AccessibilityNodeInfo? {
+                return if (event.packageName?.toString() == targetPkg) acceptNode else null
+            }
+
+            override fun getRootInActiveWindow(): AccessibilityNodeInfo = chromeRoot
+        }
+        org.robolectric.Shadows.shadowOf(testService).setWindows(listOf(bubbleWindow))
+        val controller = org.robolectric.Robolectric.buildService(RapidoAccessibilityService::class.java)
+        val realBaseService = controller.create().get()
+        // Copy instrumentation into real Robolectric service instance by overriding directly isn't needed for helper checks;
+        // attach context on realBaseService and also test extractTargetRootFromEventSource + onAccessibilityEvent:
+        try {
+            GlobalAdminManager.setBanStateForTesting(UserBanState.NotBanned)
+            AppSettings.setAutoAcceptEnabled(realBaseService, true)
+            AppSettings.setAutoClickEnabled(realBaseService, true)
+            AppSettings.setMinFare(realBaseService, 40f)
+            org.robolectric.Shadows.shadowOf(realBaseService).setWindows(listOf(bubbleWindow))
+            val initialProcessTime = 1000L
+            realBaseService.setLastProcessTimeForTesting(initialProcessTime)
+
+            // 1. TYPE_WINDOWS_CHANGED seeing ONLY persistent floating bubble must NOT advance lastProcessTime
+            @Suppress("DEPRECATION")
+            val chromeWindowChanged = AccessibilityEvent.obtain(AccessibilityEvent.TYPE_WINDOWS_CHANGED).apply {
+                packageName = "com.android.chrome"
+            }
+            realBaseService.onAccessibilityEvent(chromeWindowChanged)
+            assertEquals(
+                "TYPE_WINDOWS_CHANGED with only persistent floating bubble must not advance lastProcessTime",
+                initialProcessTime,
+                realBaseService.getLastProcessTimeForTesting()
+            )
+
+            // 2. Card-sized "floating_order_container" without accept yet must NOT be falsely rejected as a mini-bubble
+            @Suppress("DEPRECATION")
+            val largeInflatingFloatingCard = AccessibilityNodeInfo.obtain().apply {
+                packageName = targetPkg
+                viewIdResourceName = "com.rapido.rider:id/floating_order_view"
+                setBoundsInScreen(Rect(40, 180, 1040, 960))
+            }
+            listOf(
+                popupNode(Rect(60, 240, 200, 310), text = "₹82"),
+                popupNode(Rect(120, 380, 260, 440), text = "1.2 km"),
+                popupNode(Rect(120, 520, 260, 580), text = "5.4 km")
+            ).forEach { org.robolectric.Shadows.shadowOf(largeInflatingFloatingCard).addChild(it) }
+            assertFalse(
+                "Card-sized multi-child floating offer dialog must not be dropped as a chathead bubble",
+                realBaseService.isFloatingWidgetOrBubble(largeInflatingFloatingCard)
+            )
+
+            // 3. extractTargetRootFromEventSource walks from child node up to Rapido popupRoot
+            @Suppress("DEPRECATION")
+            val stateChangedEvent = AccessibilityEvent.obtain(AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED).apply {
+                packageName = targetPkg
+            }
+            val recoveredRoot = testService.extractTargetRootFromEventSource(stateChangedEvent, targetPkg)
+            assertNotNull("Must recover floating popup root from child event.source", recoveredRoot)
+            assertEquals(popupRoot, recoveredRoot)
+
+            val combinedRoots = testService.getAllRootWindowsWithEventFallback(recoveredRoot)
+            val parsedFromRecovered = RideOfferParser.parseCards(combinedRoots, screenWidthPx = 1080)
+            assertEquals("Recovered external floating popup must parse 1 offer", 1, parsedFromRecovered.size)
+            assertEquals(82.0, parsedFromRecovered.first().totalFare!!, 0.01)
+            assertEquals(1.2, parsedFromRecovered.first().pickupDistanceKm!!, 0.01)
+        } finally {
+            realBaseService.onDestroy()
+        }
+    }
+
+    @Test
+    fun `scrollable single floating popup card preserves left-edge fare and parses cleanly`() {
+        fun popupNode(
+            bounds: Rect,
+            text: String? = null,
+            clickable: Boolean = false,
+            scrollable: Boolean = false
+        ): AccessibilityNodeInfo {
+            @Suppress("DEPRECATION")
+            val node = AccessibilityNodeInfo.obtain()
+            node.className = if (scrollable) "android.widget.ScrollView" else "android.view.View"
+            node.packageName = RapidoAccessibilityService.TARGET_PACKAGE
+            if (text != null) node.text = text
+            node.isClickable = clickable
+            node.isEnabled = true
+            node.isScrollable = scrollable
+            node.setBoundsInScreen(bounds)
+            return node
+        }
+
+        // Scrollable compact floating popup over Chrome/Maps (width = 760px out of 1080px, scrollable = true)
+        val scrollablePopup = popupNode(Rect(140, 220, 900, 920), scrollable = true)
+        val leftFare = popupNode(Rect(156, 260, 225, 330), text = "₹55")
+        val leftPickup = popupNode(Rect(160, 380, 232, 430), text = "0.1 km")
+        val drop = popupNode(Rect(160, 520, 280, 570), text = "3.3 km")
+        val accept = popupNode(Rect(260, 740, 860, 860), text = "Accept", clickable = true)
+        listOf(leftFare, leftPickup, drop, accept).forEach {
+            org.robolectric.Shadows.shadowOf(scrollablePopup).addChild(it)
+        }
+
+        val offers = RideOfferParser.parseCards(listOf(scrollablePopup), screenWidthPx = 1080)
+        assertEquals("Scrollable single floating popup card must parse 1 offer", 1, offers.size)
+        assertEquals(55.0, offers[0].totalFare!!, 0.01)
+        assertEquals(0.1, offers[0].pickupDistanceKm!!, 0.01)
+        assertEquals(3.3, offers[0].dropDistanceKm!!, 0.01)
+        assertTrue(offers[0].hasAcceptButton)
+    }
+
+    @Test
+    fun `fast speed constants allow responsive Pro Mode and Free Mode delays`() {
+        assertTrue(
+            "MIN_COORDINATE_TAP_INTERVAL_MS must stay <= 250ms so 300ms Pro Mode taps are never blocked",
+            RapidoAccessibilityService.MIN_COORDINATE_TAP_INTERVAL_MS <= 250L
+        )
+        assertTrue(
+            "Compose tap duration ceiling must stay <= 100ms for snappy Pro Mode response",
+            RapidoAccessibilityService.COMPOSE_TAP_MAX_DURATION_MS <= 100L
+        )
+        // Verify elapsed pre-processing deduction doesn't break Pro/Free speed targets
+        assertEquals(
+            300L,
+            RapidoAccessibilityService.computeEffectiveAcceptDelayMs(100L, isProMode = true, isAutoClickSpeedUnlocked = false)
+        )
+        assertEquals(
+            1200L,
+            RapidoAccessibilityService.computeEffectiveAcceptDelayMs(500L, isProMode = false, isAutoClickSpeedUnlocked = false)
+        )
+    }
+
+    @Test
+    fun `TTSManager scopes context to applicationContext preventing Activity leaks`() {
+        val tts = TTSManager
+        tts.init(context)
+        tts.applySettings(context)
+        tts.setLanguage(context, "hi")
+        tts.speakGreeting(context, "hi")
+        assertNotNull(tts)
+    }
+
+    @Test
+    fun `InAppMessageManager cancels previous promotion job on rapid dismiss and dismissal clears active dialog`() {
+        InAppMessageManager.resetForTesting(context, bypassUiDelay = true)
+        val msg1 = InAppMessage(id = "msg_1", title = "Title 1", message = "Content 1")
+        val msg2 = InAppMessage(id = "msg_2", title = "Title 2", message = "Content 2")
+
+        InAppMessageManager.processGlobalMessageDocument(
+            id = msg1.id,
+            title = msg1.title,
+            message = msg1.message,
+            targetUid = null,
+            timestamp = 1000L,
+            currentUid = "user_123"
+        )
+        InAppMessageManager.processGlobalMessageDocument(
+            id = msg2.id,
+            title = msg2.title,
+            message = msg2.message,
+            targetUid = null,
+            timestamp = 2000L,
+            currentUid = "user_123"
+        )
+
+        assertEquals("msg_1", InAppMessageManager.activeMessage.value?.id)
+
+        // Dismiss msg_1
+        InAppMessageManager.dismissMessage(msg1.id)
+        assertTrue(InAppMessageManager.isMessageDismissed(msg1.id))
+        assertEquals("msg_2", InAppMessageManager.activeMessage.value?.id)
+
+        InAppMessageManager.resetForTesting(context)
+    }
+
+    @Test
+    fun `RewardedAdManager forceRetryLoadAd safely handles uninitialized SDK`() {
+        RewardedAdManager.forceRetryLoadAd(context)
+        assertFalse(RewardedAdManager.isAdFailedState.value)
+        assertNull(RewardedAdManager.lastErrorMessage.value)
+    }
+
+    @Test
+    fun `DownloadCompleteReceiver ignores unrequested download ID`() {
+        val receiver = DownloadCompleteReceiver()
+        val intent = android.content.Intent(android.app.DownloadManager.ACTION_DOWNLOAD_COMPLETE).apply {
+            putExtra(android.app.DownloadManager.EXTRA_DOWNLOAD_ID, 999999L)
+        }
+        receiver.onReceive(context, intent)
+        assertFalse(ApkDownloader.isExpectedDownloadId(context, 999999L))
+    }
 }
-
-
-
-

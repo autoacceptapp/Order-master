@@ -29,6 +29,7 @@ import androidx.core.app.NotificationManagerCompat
 import com.example.data.repository.AppConfigRepository
 import kotlin.coroutines.resume
 import kotlin.random.Random
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -62,7 +63,7 @@ open class RapidoAccessibilityService : AccessibilityService() {
         const val REJECT_DEBOUNCE_MS = 400L // 400ms debounce after rejecting an invalid card
         const val MAX_TRAVERSAL_TIMEOUT_MS = 250L // Generous budget to avoid mid-tree aborts on deeply nested Compose layouts on budget devices
         const val MAX_TRAVERSAL_DEPTH = 30       // Deep traversal support for Rapido Jetpack Compose hierarchies
-        const val MIN_COORDINATE_TAP_INTERVAL_MS = 450L // Guard against runaway loops without blocking reject->accept or fallback retries
+        const val MIN_COORDINATE_TAP_INTERVAL_MS = 200L // Guard against runaway loops while allowing fast Pro Mode (300-800ms) clicks & retries
         const val MORE_ORDERS_EXPAND_COOLDOWN_MS = 1500L // Prevent rapid re-tapping of "See N more orders"
         const val UI_SNAPSHOT_CAPTURE_INTERVAL_MS = 2000L
         const val MAX_DIAGNOSTIC_NODES = 120
@@ -70,6 +71,7 @@ open class RapidoAccessibilityService : AccessibilityService() {
         const val SERVICE_KILLED_NOTIFICATION_ID = 2051
         const val PARSE_MISS_REFRESH_THRESHOLD = 3
         const val PARSE_MISS_REFRESH_COOLDOWN_MS = 10 * 60 * 1000L
+        const val STUCK_PENDING_EXECUTION_HEAL_MS = 6_000L
         private const val OVERLAY_SYNC_THROTTLE_MS = 15_000L
 
         @Volatile
@@ -101,10 +103,10 @@ open class RapidoAccessibilityService : AccessibilityService() {
         const val PRO_MODE_MIN_ACCEPT_DELAY_MS = 300L
         const val PRO_MODE_MAX_ACCEPT_DELAY_MS = 800L
         const val TAP_JITTER_MAX_PX = 8f
-        const val MIN_TAP_DURATION_MS = 55L
-        const val MAX_TAP_DURATION_MS = 105L
-        const val COMPOSE_TAP_MIN_DURATION_MS = 80L
-        const val COMPOSE_TAP_MAX_DURATION_MS = 120L
+        const val MIN_TAP_DURATION_MS = 45L
+        const val MAX_TAP_DURATION_MS = 80L
+        const val COMPOSE_TAP_MIN_DURATION_MS = 55L
+        const val COMPOSE_TAP_MAX_DURATION_MS = 85L
 
         @androidx.annotation.VisibleForTesting
         internal fun randomTapDurationMs(): Long =
@@ -234,6 +236,11 @@ open class RapidoAccessibilityService : AccessibilityService() {
             return synchronized(service.processedOfferIds) { service.processedOfferIds.size }
         }
 
+        @androidx.annotation.VisibleForTesting
+        fun setServiceRunningForTesting(running: Boolean) {
+            isServiceRunning = running
+        }
+
         /**
          * Computes the effective auto-accept click delay:
          * - Pro Mode (Active Trial / Daily / Weekly / Monthly Pass) or Point-unlocked AUTO_CLICK Boost:
@@ -275,6 +282,64 @@ open class RapidoAccessibilityService : AccessibilityService() {
                 matchingOffers.minByOrNull {
                     if (it.first.bounds.isEmpty) Int.MAX_VALUE else it.first.bounds.top
                 } ?: matchingOffers.first()
+            }
+        }
+
+        /**
+         * Computes a composite profitability score for multi-order ranking:
+         * balances gross fare, earnings efficiency (₹/km), and pickup deadhead distance penalty.
+         */
+        @androidx.annotation.VisibleForTesting
+        internal fun scoreOfferForPriority(
+            offer: ParsedRideOffer,
+            priorityMode: OrderPriorityMode
+        ): Double {
+            val fare = offer.totalFare ?: 0.0
+            val pickup = offer.pickupDistanceKm ?: 1.5
+            val drop = offer.dropDistanceKm ?: 0.0
+            val totalKm = pickup + drop
+            val ratePerKm = if (drop > 0.0 && totalKm > 0.0) fare / totalKm else 0.0
+            return when (priorityMode) {
+                OrderPriorityMode.HIGHEST_FARE -> (fare * 100.0) - pickup
+                OrderPriorityMode.LOWEST_PICKUP -> ((100.0 - pickup) * 10_000.0) + fare
+                OrderPriorityMode.SMART_PROFIT -> {
+                    val quickPickupBonus = if (pickup <= 1.0) 12.0 else 0.0
+                    fare + (ratePerKm * 3.0) + quickPickupBonus - (pickup * 14.0)
+                }
+            }
+        }
+
+        /**
+         * Ranks all matching valid offers for the active tier & priority mode so `#1` is executed first
+         * and remaining valid candidates stay ready as instant runner-up fallbacks.
+         * Free Mode (without Pro Pass / Flash Auto-Accept boost) always prioritizes the top-most card first.
+         */
+        @androidx.annotation.VisibleForTesting
+        internal fun rankMatchingOffersForMode(
+            matchingOffers: List<Pair<ParsedRideOffer, RideEvaluation>>,
+            isProMode: Boolean,
+            isAutoClickSpeedUnlocked: Boolean,
+            priorityMode: OrderPriorityMode = OrderPriorityMode.SMART_PROFIT
+        ): List<Pair<ParsedRideOffer, RideEvaluation>> {
+            if (matchingOffers.size <= 1) return matchingOffers
+            return if (isProMode || isAutoClickSpeedUnlocked) {
+                matchingOffers.sortedWith(
+                    compareByDescending<Pair<ParsedRideOffer, RideEvaluation>> {
+                        scoreOfferForPriority(it.first, priorityMode)
+                    }.thenByDescending {
+                        it.first.totalFare ?: 0.0
+                    }.thenBy {
+                        it.first.pickupDistanceKm ?: Double.MAX_VALUE
+                    }
+                )
+            } else {
+                matchingOffers.sortedWith(
+                    compareBy<Pair<ParsedRideOffer, RideEvaluation>> {
+                        if (it.first.bounds.isEmpty) Int.MAX_VALUE else it.first.bounds.top
+                    }.thenBy {
+                        if (it.first.bounds.isEmpty) Int.MAX_VALUE else it.first.bounds.left
+                    }
+                )
             }
         }
 
@@ -668,10 +733,27 @@ open class RapidoAccessibilityService : AccessibilityService() {
     private var isPendingExecution: Boolean = false
 
     @Volatile
+    internal var pendingExecutionStartedAtMs: Long = 0L
+
+    @Volatile
     private var isPollingRetryActive: Boolean = false
 
     @Volatile
     private var lastProcessTime: Long = 0L
+
+    @Volatile
+    private var lastClickAttemptStrategy: ClickAttemptStrategy = ClickAttemptStrategy.ACTION_CLICK
+
+    internal fun markPendingExecution(active: Boolean, nowElapsedMs: Long = SystemClock.elapsedRealtime()) {
+        isPendingExecution = active
+        pendingExecutionStartedAtMs = if (active) nowElapsedMs else 0L
+    }
+
+    @androidx.annotation.VisibleForTesting
+    internal fun isPendingExecutionForTesting(): Boolean = isPendingExecution
+
+    @androidx.annotation.VisibleForTesting
+    internal fun hasPendingRejectForTesting(): Boolean = pendingRejectRunnable != null
 
     @Volatile
     private var lastCoordinateTapTime: Long = -MIN_COORDINATE_TAP_INTERVAL_MS
@@ -710,7 +792,9 @@ open class RapidoAccessibilityService : AccessibilityService() {
                     AccessibilityEvent.TYPE_VIEW_CLICKED or
                     AccessibilityEvent.TYPE_WINDOWS_CHANGED
             info.feedbackType = AccessibilityServiceInfo.FEEDBACK_GENERIC
-            info.flags = AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS or
+            info.notificationTimeout = 0L
+            info.flags = AccessibilityServiceInfo.DEFAULT or
+                    AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS or
                     AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS or
                     AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
             serviceInfo = info
@@ -731,7 +815,11 @@ open class RapidoAccessibilityService : AccessibilityService() {
                 dm.widthPixels.toFloat().coerceAtLeast(1f) to dm.heightPixels.toFloat().coerceAtLeast(1f)
             }
         } catch (_: Exception) {
-            val dm = resources.displayMetrics
+            val dm = try {
+                resources.displayMetrics
+            } catch (_: Exception) {
+                Resources.getSystem().displayMetrics
+            }
             dm.widthPixels.toFloat().coerceAtLeast(1f) to dm.heightPixels.toFloat().coerceAtLeast(1f)
         }
     }
@@ -897,6 +985,7 @@ open class RapidoAccessibilityService : AccessibilityService() {
             LicenseManager.init(appCtx)
             GlobalAdminManager.init(appCtx)
             AppConfigRepository.init(appCtx)
+            SmartOptimizationEngine.init(appCtx)
         }
 
         // Configure AccessibilityServiceInfo with unrestricted packageNames so TYPE_WINDOWS_CHANGED
@@ -933,7 +1022,7 @@ open class RapidoAccessibilityService : AccessibilityService() {
         if (instance === this) {
             instance = null
         }
-        isPendingExecution = false
+        markPendingExecution(false)
         FloatingOverlayService.setTemporarilyUntouchable(false)
         clearPendingCallbacksAndNodes()
         releaseWakeLock()
@@ -1080,7 +1169,7 @@ open class RapidoAccessibilityService : AccessibilityService() {
         if (instance === this) {
             instance = null
         }
-        isPendingExecution = false
+        markPendingExecution(false)
         FloatingOverlayService.setTemporarilyUntouchable(false)
         clearPendingCallbacksAndNodes()
         serviceScope.cancel()
@@ -1097,7 +1186,7 @@ open class RapidoAccessibilityService : AccessibilityService() {
 
     override fun onInterrupt() {
         Log.w(TAG, "Accessibility Service interrupted.")
-        isPendingExecution = false
+        markPendingExecution(false)
         FloatingOverlayService.setTemporarilyUntouchable(false)
         clearPendingCallbacksAndNodes()
     }
@@ -1135,12 +1224,13 @@ open class RapidoAccessibilityService : AccessibilityService() {
             return
         }
 
+        val detectionStartElapsedMs = SystemClock.elapsedRealtime()
+
         // Throttled self-healing overlay check on active accessibility events
-        val nowForSync = SystemClock.elapsedRealtime()
-        if (nowForSync - lastOverlaySyncCheckElapsedMs >= OVERLAY_SYNC_THROTTLE_MS ||
-            nowForSync < lastOverlaySyncCheckElapsedMs
+        if (detectionStartElapsedMs - lastOverlaySyncCheckElapsedMs >= OVERLAY_SYNC_THROTTLE_MS ||
+            detectionStartElapsedMs < lastOverlaySyncCheckElapsedMs
         ) {
-            lastOverlaySyncCheckElapsedMs = nowForSync
+            lastOverlaySyncCheckElapsedMs = detectionStartElapsedMs
             ensureFloatingOverlaySynced()
         }
 
@@ -1156,39 +1246,74 @@ open class RapidoAccessibilityService : AccessibilityService() {
             return
         }
 
-        // For TYPE_WINDOWS_CHANGED, call getAllRootWindows() FIRST before checking/updating lastProcessTime.
-        // If rawRootWindows is empty, return immediately WITHOUT updating lastProcessTime and WITHOUT calling scheduleNodeRenderRetry().
-        val isWindowsChanged = eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED
-        val preFetchedWindows = if (isWindowsChanged) {
-            val windows = getAllRootWindows()
-            if (windows.isEmpty()) {
-                return
-            }
-            windows
+        // Recover root window via event.source parent chain when OEMs (Xiaomi HyperOS / Android 11-16)
+        // omit TYPE_APPLICATION_OVERLAY popups from AccessibilityService.getWindows().
+        val fallbackEventRoot = if (eventPkg == targetPkg) {
+            extractTargetRootFromEventSource(event, targetPkg)
         } else {
             null
         }
 
-        // 5. Event Debouncing & Throttle: minimum delay between processing events to prevent millisecond spam
-        val currentTime = SystemClock.elapsedRealtime()
-        if (isPendingExecution || (currentTime - lastProcessTime < DEBOUNCE_WINDOW_MS)) {
-            preFetchedWindows?.forEach { recycleNode(it) }
-            return
-        }
-        // Advance timestamp immediately so subsequent events within the debounce window are discarded
-        lastProcessTime = currentTime
-
-        // 6. Multi-Window & Overlay Support: Retrieve root nodes strictly belonging to target driver app
-        val rawRootWindows = preFetchedWindows ?: getAllRootWindows()
-        if (rawRootWindows.isEmpty()) return
-
+        var rawRootWindows: List<AccessibilityNodeInfo> = emptyList()
         var parsedOffers: List<ParsedRideOffer>? = null
         try {
+            // For TYPE_WINDOWS_CHANGED, retrieve and bubble-filter windows FIRST before updating lastProcessTime.
+            // Persistent floating bubbles ("rapido Captain" online head) are ignored so ambient Chrome/SystemUI
+            // window transitions never hijack lastProcessTime or block incoming popup state changes.
+            val isWindowsChanged = eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED
+            var preFetchedCandidates: List<AccessibilityNodeInfo>? = null
+            if (isWindowsChanged) {
+                val windows = getAllRootWindowsWithEventFallback(fallbackEventRoot)
+                if (windows.isEmpty()) {
+                    return
+                }
+                val filtered = windows.filter { !isFloatingWidgetOrBubble(it) }
+                if (filtered.isEmpty()) {
+                    for (w in windows) recycleNode(w)
+                    return
+                }
+                rawRootWindows = windows
+                preFetchedCandidates = filtered
+            }
+
+            // 5. Event Debouncing & Self-Healing Execution Watchdog:
+            // Auto-recover if an execution lock stayed stuck > 6s without a scheduled runnable.
+            val currentTime = SystemClock.elapsedRealtime()
+            if (isPendingExecution &&
+                pendingAcceptRunnable == null &&
+                pendingExecutionStartedAtMs > 0L &&
+                (currentTime - pendingExecutionStartedAtMs) > STUCK_PENDING_EXECUTION_HEAL_MS
+            ) {
+                Log.w(TAG, "Self-healing stuck isPendingExecution after ${currentTime - pendingExecutionStartedAtMs}ms")
+                markPendingExecution(false)
+                isPollingRetryActive = false
+                FloatingOverlayService.setTemporarilyUntouchable(false)
+                releaseWakeLock()
+            }
+            val isImmediateTargetPopupTransition =
+                eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
+                eventPkg == targetPkg &&
+                currentTime >= lastProcessTime
+            if (isPendingExecution ||
+                currentTime < lastProcessTime ||
+                (!isImmediateTargetPopupTransition && (currentTime - lastProcessTime < DEBOUNCE_WINDOW_MS))
+            ) {
+                return
+            }
+            // Advance timestamp immediately so subsequent events within the debounce window are discarded
+            lastProcessTime = currentTime
+
+            // 6. Multi-Window & Overlay Support: Retrieve root nodes strictly belonging to target driver app
+            if (rawRootWindows.isEmpty()) {
+                rawRootWindows = getAllRootWindowsWithEventFallback(fallbackEventRoot)
+            }
+            if (rawRootWindows.isEmpty()) return
+
             // 1. Strict Rapido Overlay Popup Window Detection:
             // Filter out floating overlay widget bubble background node trees (which contain stored history values)
-            val candidateWindows = rawRootWindows.filter { !isFloatingWidgetOrBubble(it) }
+            val candidateWindows = preFetchedCandidates ?: rawRootWindows.filter { !isFloatingWidgetOrBubble(it) }
             if (candidateWindows.isEmpty()) {
-                scheduleNodeRenderRetry()
+                scheduleNodeRenderRetry(detectionStartElapsedMs)
                 return
             }
 
@@ -1196,23 +1321,17 @@ open class RapidoAccessibilityService : AccessibilityService() {
             val screenWidthPx = screenWFloat.toInt()
             val screenHeightPx = screenHFloat.toInt()
 
-            // Throttled privacy-safe UI structure capture for "Report UI Issue" diagnostics
-            if (currentTime - lastUiSnapshotCaptureElapsedMs >= UI_SNAPSHOT_CAPTURE_INTERVAL_MS) {
-                lastUiSnapshotCaptureElapsedMs = currentTime
-                runCatching {
-                    captureSanitizedUiSnapshot(
-                        rootWindows = candidateWindows,
-                        packageName = targetPkg,
-                        screenWidthPx = screenWidthPx,
-                        screenHeightPx = screenHeightPx
-                    )
-                }
-            }
-
             // STRICT REQUIREMENT: If no valid "Accept", "Reject", or "Order Offer" view ID/text node is found on screen,
-            // trigger a lightweight retry loop in case the offer card layout is still rendering asynchronously.
+            // capture a throttled diagnostic snapshot if due and trigger fast retry polling while layout finishes inflating.
             if (!hasActiveRideOfferOnScreen(candidateWindows)) {
-                scheduleNodeRenderRetry()
+                captureThrottledDiagnosticSnapshot(
+                    nowElapsedMs = currentTime,
+                    candidateWindows = candidateWindows,
+                    targetPkg = targetPkg,
+                    screenWidthPx = screenWidthPx,
+                    screenHeightPx = screenHeightPx
+                )
+                scheduleNodeRenderRetry(detectionStartElapsedMs)
                 return
             }
 
@@ -1225,15 +1344,14 @@ open class RapidoAccessibilityService : AccessibilityService() {
 
             if (offers.isEmpty()) {
                 // Capture latest sanitized tree whenever an active offer screen fails to parse cards
-                lastUiSnapshotCaptureElapsedMs = currentTime
-                runCatching {
-                    captureSanitizedUiSnapshot(
-                        rootWindows = candidateWindows,
-                        packageName = targetPkg,
-                        screenWidthPx = screenWidthPx,
-                        screenHeightPx = screenHeightPx
-                    )
-                }
+                captureThrottledDiagnosticSnapshot(
+                    nowElapsedMs = currentTime,
+                    candidateWindows = candidateWindows,
+                    targetPkg = targetPkg,
+                    screenWidthPx = screenWidthPx,
+                    screenHeightPx = screenHeightPx,
+                    forceCapture = true
+                )
                 if (currentTime - lastParseDiagnosticLogElapsedMs >= 10_000L) {
                     lastParseDiagnosticLogElapsedMs = currentTime
                     AppSettings.addLog(
@@ -1242,7 +1360,7 @@ open class RapidoAccessibilityService : AccessibilityService() {
                         severity = LogSeverity.INFO
                     )
                 }
-                scheduleNodeRenderRetry()
+                scheduleNodeRenderRetry(detectionStartElapsedMs)
                 return
             }
 
@@ -1251,12 +1369,26 @@ open class RapidoAccessibilityService : AccessibilityService() {
                 offers.filter { !processedOfferIds.contains(it.id) }
             }
             if (newOffers.isEmpty()) {
+                captureThrottledDiagnosticSnapshot(
+                    nowElapsedMs = currentTime,
+                    candidateWindows = candidateWindows,
+                    targetPkg = targetPkg,
+                    screenWidthPx = screenWidthPx,
+                    screenHeightPx = screenHeightPx
+                )
                 return
             }
 
-            // 2. Multi-Order Processing Queue
-            processOrderQueue(offers, candidateWindows, isProMode)
+            // 2. Multi-Order Processing Queue (scheduled FIRST so diagnostic JSON never delays auto-accept speed)
+            processOrderQueue(offers, candidateWindows, isProMode, detectionStartElapsedMs)
 
+            captureThrottledDiagnosticSnapshot(
+                nowElapsedMs = currentTime,
+                candidateWindows = candidateWindows,
+                targetPkg = targetPkg,
+                screenWidthPx = screenWidthPx,
+                screenHeightPx = screenHeightPx
+            )
         } finally {
             parsedOffers?.forEach { offer ->
                 offer.acceptButton?.let { recycleNode(it) }
@@ -1264,15 +1396,37 @@ open class RapidoAccessibilityService : AccessibilityService() {
             for (root in rawRootWindows) {
                 recycleNode(root)
             }
+            recycleNode(fallbackEventRoot)
+        }
+    }
+
+    private fun captureThrottledDiagnosticSnapshot(
+        nowElapsedMs: Long,
+        candidateWindows: List<AccessibilityNodeInfo>,
+        targetPkg: String,
+        screenWidthPx: Int,
+        screenHeightPx: Int,
+        forceCapture: Boolean = false
+    ) {
+        if (forceCapture || (nowElapsedMs - lastUiSnapshotCaptureElapsedMs >= UI_SNAPSHOT_CAPTURE_INTERVAL_MS)) {
+            lastUiSnapshotCaptureElapsedMs = nowElapsedMs
+            runCatching {
+                captureSanitizedUiSnapshot(
+                    rootWindows = candidateWindows,
+                    packageName = targetPkg,
+                    screenWidthPx = screenWidthPx,
+                    screenHeightPx = screenHeightPx
+                )
+            }
         }
     }
 
     /**
-     * Schedules a lightweight retry polling loop (every 100ms for up to 1000ms)
+     * Schedules a fast retry polling loop (40ms for the first 320ms, then 75ms up to ~1.5s)
      * when a potential offer event arrives before the Rapido card UI has fully rendered.
-     * Prevents missed order clicks due to asynchronous UI transitions.
+     * Prevents missed order clicks due to asynchronous UI transitions without adding 100ms initial lag.
      */
-    private fun scheduleNodeRenderRetry() {
+    private fun scheduleNodeRenderRetry(initialDetectElapsedMs: Long = SystemClock.elapsedRealtime()) {
         if (isPollingRetryActive || isPendingExecution) return
         isPollingRetryActive = true
         acquireBriefWakeLock(3500L)
@@ -1280,9 +1434,10 @@ open class RapidoAccessibilityService : AccessibilityService() {
         serviceScope.launch(Dispatchers.Default) {
             try {
                 var attempts = 0
-                val maxAttempts = 15 // 15 x 100ms = 1500ms max for slow OEM popup transitions
+                val maxAttempts = 24 // 8 x 40ms (320ms) + 16 x 75ms (1200ms) = 1520ms total
                 while (attempts < maxAttempts && !isPendingExecution && isServiceRunning) {
-                    delay(100L)
+                    val stepDelayMs = if (attempts < 8) 40L else 75L
+                    delay(stepDelayMs)
                     attempts++
 
                     if (!AppSettings.isAutoAcceptEnabled(this@RapidoAccessibilityService) ||
@@ -1314,7 +1469,7 @@ open class RapidoAccessibilityService : AccessibilityService() {
                                 Log.i(TAG, "Retry loop successfully detected ${offers.size} offer card(s) at attempt #$attempts")
                                 withContext(Dispatchers.Main) {
                                     if (!isPendingExecution && isServiceRunning) {
-                                        processOrderQueue(offers, candidate, isPro)
+                                        processOrderQueue(offers, candidate, isPro, initialDetectElapsedMs)
                                     }
                                 }
                                 foundNewOffer = true
@@ -1326,6 +1481,8 @@ open class RapidoAccessibilityService : AccessibilityService() {
                     }
                     if (foundNewOffer) break
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Log.w(TAG, "Node render retry loop failed", e)
             } finally {
@@ -1508,7 +1665,12 @@ open class RapidoAccessibilityService : AccessibilityService() {
      * speaks announcements in order (QUEUE_ADD), and executes ACTION_CLICK strictly within the bounds of the best offer.
      */
     @androidx.annotation.VisibleForTesting
-    internal fun processOrderQueue(offers: List<ParsedRideOffer>, rootWindows: List<AccessibilityNodeInfo>, isProMode: Boolean) {
+    internal fun processOrderQueue(
+        offers: List<ParsedRideOffer>,
+        rootWindows: List<AccessibilityNodeInfo>,
+        isProMode: Boolean,
+        detectionStartElapsedMs: Long = SystemClock.elapsedRealtime()
+    ) {
         val unprocessedOffers = synchronized(processedOfferIds) {
             offers.filter { !processedOfferIds.contains(it.id) }
         }
@@ -1535,8 +1697,7 @@ open class RapidoAccessibilityService : AccessibilityService() {
 
         val evaluatedOffers = mutableListOf<Pair<ParsedRideOffer, RideEvaluation>>()
 
-        // Sequential Queue Evaluation: Always evaluate offers via live entitlement-gated evaluator
-        // (Free Mode with 0 active filters bypasses all locked/stale filters; Point-unlocked filters enforce only active unlocks; Pro Mode enforces all enabled filters)
+        // Sequential Queue Evaluation: Evaluate & log all newly discovered cards
         unprocessedOffers.forEachIndexed { index, offer ->
             val evaluation = evaluateOfferWithEffectiveLicensing(this, offer)
 
@@ -1547,7 +1708,6 @@ open class RapidoAccessibilityService : AccessibilityService() {
             val fareVal = offer.totalFare?.toInt() ?: 0
             val distVal = String.format(Locale.US, "%.1f", offer.pickupDistanceKm ?: offer.dropDistanceKm ?: 0.0)
 
-            // UI Logging Requirement: Card 1: ₹120, 1.5km - VALID / INVALID
             if (evaluation.isAccepted) {
                 AppSettings.addLog(
                     title = "Card $cardNum Valid",
@@ -1565,19 +1725,15 @@ open class RapidoAccessibilityService : AccessibilityService() {
                 )
                 broadcastLog("Card $cardNum: ₹$fareVal, ${distVal}km - INVALID")
             }
-
-            // TTS Announcements: Only announce if TTS Voice feature is unlocked
-            if (isTtsVoiceUnlocked) {
-                val spoke = announceNewRide(offer, queueMode = TextToSpeech.QUEUE_ADD)
-                if (!evaluation.isAccepted && spoke) {
-                    announceRideSkipped(evaluation.decisionReason, queueMode = TextToSpeech.QUEUE_ADD)
-                }
-            }
         }
 
-        // Find best matching valid offer for auto-accept
+        // Find best matching valid offer + runner-ups for auto-accept
         val matchingOffers = evaluatedOffers.filter { it.second.isAccepted }
         if (matchingOffers.isNotEmpty() && isAutoAccept) {
+            // Cancel any queued reject runnable immediately when a valid order arrives
+            pendingRejectRunnable?.let { mainHandler.removeCallbacks(it) }
+            pendingRejectRunnable = null
+
             val hasActiveAccessNow = LicenseManager.hasAnyAutoAcceptCapability()
             if (!hasActiveAccessNow) {
                 val topOffer = matchingOffers.first().first
@@ -1593,7 +1749,9 @@ open class RapidoAccessibilityService : AccessibilityService() {
 
             val isAutoClickNow = AppSettings.isAutoClickEnabled(this)
             if (!isAutoClickNow) {
-                // Voice-Only Mode (Auto Click Disabled / TTS Voice Announcement Only)
+                if (isTtsVoiceUnlocked) {
+                    announceNewRide(matchingOffers.first().first, queueMode = TextToSpeech.QUEUE_ADD)
+                }
                 val topOffer = matchingOffers.first().first
                 AppSettings.addLog(
                     title = "Voice-Only Mode Active",
@@ -1604,15 +1762,17 @@ open class RapidoAccessibilityService : AccessibilityService() {
                 return
             }
 
-            // Pro Mode / Flash Auto-Accept: pick highest-fare matching offer.
-            // Free Mode (no Pro Pass/Trial and Flash Auto-Accept locked): pick first visible order on screen.
-            val bestCandidate = selectCandidateOfferForMode(
+            val priorityMode = AppSettings.getOrderPriorityMode(this)
+            val rankedCandidates = rankMatchingOffersForMode(
                 matchingOffers = matchingOffers,
                 isProMode = isProMode,
-                isAutoClickSpeedUnlocked = isAutoClickSpeedUnlocked
+                isAutoClickSpeedUnlocked = isAutoClickSpeedUnlocked,
+                priorityMode = priorityMode
             )
+            val bestCandidate = rankedCandidates.first()
             val bestOffer = bestCandidate.first
             val bestEvaluation = bestCandidate.second
+            val runnerUpOffers = rankedCandidates.drop(1)
 
             // Record ONLY the selected bestOffer (and any already-invalid offers) in processedOfferIds;
             // keep unselected valid offers eligible in case bestOffer expires or is taken by another driver.
@@ -1631,30 +1791,16 @@ open class RapidoAccessibilityService : AccessibilityService() {
                 }
             }
 
-            isPendingExecution = true
-            // Acceptance Speed:
-            // - Pro Mode or Point-unlocked AUTO_CLICK boost: strictly 300–800ms
-            // - Free Mode (default / unfiltered or standard point-filter mode): strictly 1–2s (1000–2000ms)
+            markPendingExecution(true)
             val configuredDelayMs = AppSettings.getClickDelayMs(this)
             val acceptDelayMs = computeEffectiveAcceptDelayMs(
                 configuredDelayMs = configuredDelayMs,
                 isProMode = isProMode,
                 isAutoClickSpeedUnlocked = isAutoClickSpeedUnlocked
             )
-
-            val speedLabel = if (isProMode || isAutoClickSpeedUnlocked) {
-                "Boost (${acceptDelayMs}ms)"
-            } else {
-                "Free Mode 1-2s (${acceptDelayMs}ms)"
-            }
-            val selectionLabel = if (isProMode || isAutoClickSpeedUnlocked) "best offer" else "first visible offer"
-            AppSettings.addLog(
-                title = "Auto-Accept Scheduled",
-                message = "Selected $selectionLabel: ₹${bestOffer.totalFare?.toInt() ?: 0}, ${bestOffer.pickupDistanceKm ?: 0.0}km. Auto-clicking Accept in ${acceptDelayMs}ms ($speedLabel)...",
-                severity = LogSeverity.MATCH_ACCEPTED,
-                evaluation = bestEvaluation
-            )
-            broadcastLog("Auto-clicking Accept for $selectionLabel (₹${bestOffer.totalFare?.toInt() ?: 0}) in ${acceptDelayMs}ms [$speedLabel]...")
+            val elapsedPreProcessMs = (SystemClock.elapsedRealtime() - detectionStartElapsedMs).coerceAtLeast(0L)
+            val minScheduleFloorMs = if (isProMode || isAutoClickSpeedUnlocked) 40L else 400L
+            val remainingDelayMs = (acceptDelayMs - elapsedPreProcessMs).coerceAtLeast(minScheduleFloorMs)
 
             val clonedAcceptNode = bestOffer.acceptButton?.let {
                 try {
@@ -1664,6 +1810,7 @@ open class RapidoAccessibilityService : AccessibilityService() {
                     null
                 }
             }
+            val isSingleOfferContext = offers.size <= 1
 
             clearPendingCallbacksAndNodes()
             pendingRetainedAcceptNode = clonedAcceptNode
@@ -1672,14 +1819,39 @@ open class RapidoAccessibilityService : AccessibilityService() {
                 pendingRetainedAcceptNode = null
                 pendingAcceptRunnable = null
                 serviceScope.launch {
-                    executeCardAcceptClick(bestOffer, bestEvaluation, nodeToUse)
+                    executeCardAcceptClick(
+                        offer = bestOffer,
+                        evaluation = bestEvaluation,
+                        retainedAcceptNode = nodeToUse,
+                        isSingleOffer = isSingleOfferContext,
+                        runnerUpOffers = runnerUpOffers
+                    )
                 }
             }
             pendingAcceptRunnable = acceptRunnable
-            mainHandler.postDelayed(acceptRunnable, acceptDelayMs)
+            // Schedule Accept BEFORE logging / TTS binder calls so zero IPC latency delays the click timer
+            mainHandler.postDelayed(acceptRunnable, remainingDelayMs)
+
+            val speedLabel = if (isProMode || isAutoClickSpeedUnlocked) {
+                "Boost (${acceptDelayMs}ms)"
+            } else {
+                "Free Mode 1-2s (${acceptDelayMs}ms)"
+            }
+            val selectionLabel = if (isProMode || isAutoClickSpeedUnlocked) priorityMode.title else "First visible offer"
+            AppSettings.addLog(
+                title = "Auto-Accept Scheduled",
+                message = "Selected [$selectionLabel]: ₹${bestOffer.totalFare?.toInt() ?: 0}, ${bestOffer.pickupDistanceKm ?: 0.0}km${if (runnerUpOffers.isNotEmpty()) " (+${runnerUpOffers.size} backup)" else ""}. Clicking in ${acceptDelayMs}ms ($speedLabel)...",
+                severity = LogSeverity.MATCH_ACCEPTED,
+                evaluation = bestEvaluation
+            )
+            broadcastLog("Auto-clicking Accept [$selectionLabel] ₹${bestOffer.totalFare?.toInt() ?: 0} in ${acceptDelayMs}ms...")
+
+            if (isTtsVoiceUnlocked) {
+                announceNewRide(bestOffer, queueMode = TextToSpeech.QUEUE_ADD)
+            }
         } else if (isAutoAccept && evaluatedOffers.isNotEmpty()) {
-            // Optional Remote-Controlled Expansion: When top floating popup fails filters and
-            // "See N more orders >" is visible, auto-tap it to inspect the full order list instead of rejecting.
+            // Optional Expansion: When top floating popup fails filters and "See N more orders >" is visible,
+            // auto-tap it to inspect the full order list instead of dismissing or blocking.
             if (tryExpandMoreOrdersIfConfigured(
                     rootWindows = rootWindows,
                     isProMode = isProMode,
@@ -1700,11 +1872,27 @@ open class RapidoAccessibilityService : AccessibilityService() {
                 }
             }
 
-            // Smart Auto-Reject: Execute only if Pro Mode or at least 1 evaluation filter is BOTH unlocked & enabled
-            val canAutoReject = (isProMode || hasAnyActiveFilterEnabled) &&
+            if (isTtsVoiceUnlocked) {
+                val firstInvalid = evaluatedOffers.first()
+                val spoke = announceNewRide(firstInvalid.first, queueMode = TextToSpeech.QUEUE_ADD)
+                if (spoke) {
+                    announceRideSkipped(firstInvalid.second.decisionReason, queueMode = TextToSpeech.QUEUE_ADD)
+                }
+            }
+
+            // Smart Passive Skip (default OFF for Auto-Reject):
+            // Never waste 500-2000ms or set isPendingExecution=true tapping Reject on bad orders.
+            // Let bad cards expire naturally while remaining 100% unblocked for incoming high-value rides!
+            val userAutoRejectEnabled = AppSettings.isAutoRejectEnabled(this)
+            val canAutoReject = userAutoRejectEnabled &&
+                (isProMode || hasAnyActiveFilterEnabled) &&
                 !LicenseManager.isFeatureLockedByAdmin(FeatureIds.AUTO_CLICK) &&
                 LicenseManager.hasAnyAutoAcceptCapability()
-            if (canAutoReject) {
+
+            if (!userAutoRejectEnabled) {
+                Log.d(TAG, "Smart Passive Skip: skipped ${evaluatedOffers.size} invalid card(s) with 0ms block.")
+                broadcastLog("Passive Skip (${evaluatedOffers.size} invalid) — ready for next best order.")
+            } else if (canAutoReject) {
                 val isAutoClick = AppSettings.isAutoClickEnabled(this)
                 if (isAutoClick) {
                     val invalidOffers = evaluatedOffers
@@ -1719,31 +1907,25 @@ open class RapidoAccessibilityService : AccessibilityService() {
                             isAutoClickSpeedUnlocked = isAutoClickSpeedUnlocked
                         )
                         pendingRejectRunnable?.let { mainHandler.removeCallbacks(it) }
-                        isPendingExecution = true
+                        // Do NOT block incoming valid orders with isPendingExecution=true while waiting to dismiss invalid cards!
                         val rejectRunnable = Runnable {
                             pendingRejectRunnable = null
                             serviceScope.launch {
-                                try {
-                                    for ((index, item) in invalidOffers.withIndex()) {
-                                        val (rejectedOffer, rejectedEval) = item
-                                        if (!isServiceRunning ||
-                                            !AppSettings.isAutoAcceptEnabled(this@RapidoAccessibilityService) ||
-                                            !AppSettings.isAutoClickEnabled(this@RapidoAccessibilityService) ||
-                                            !GlobalAdminManager.canExecuteActions(this@RapidoAccessibilityService)
-                                        ) {
-                                            break
-                                        }
-                                        val clicked = executeCardRejectClick(rejectedOffer, rejectedEval)
-                                        if (index < invalidOffers.size - 1) {
-                                            if (clicked) {
-                                                delay(REJECT_DEBOUNCE_MS + 25L)
-                                            } else {
-                                                delay(50L)
-                                            }
-                                        }
+                                for ((index, item) in invalidOffers.withIndex()) {
+                                    val (rejectedOffer, rejectedEval) = item
+                                    if (!isServiceRunning ||
+                                        isPendingExecution ||
+                                        !AppSettings.isAutoAcceptEnabled(this@RapidoAccessibilityService) ||
+                                        !AppSettings.isAutoClickEnabled(this@RapidoAccessibilityService) ||
+                                        !AppSettings.isAutoRejectEnabled(this@RapidoAccessibilityService) ||
+                                        !GlobalAdminManager.canExecuteActions(this@RapidoAccessibilityService)
+                                    ) {
+                                        break
                                     }
-                                } finally {
-                                    isPendingExecution = false
+                                    executeCardRejectClick(rejectedOffer, rejectedEval)
+                                    if (index < invalidOffers.size - 1) {
+                                        delay(50L)
+                                    }
                                 }
                             }
                         }
@@ -1829,7 +2011,14 @@ open class RapidoAccessibilityService : AccessibilityService() {
     fun bringTargetAppToForeground() {
         val targetPkg = getEffectiveTargetPackage()
         try {
-            val currentPkg = rootInActiveWindow?.packageName?.toString()
+            val activeRoot = rootInActiveWindow
+            val currentPkg = try {
+                activeRoot?.packageName?.toString()
+            } finally {
+                if (activeRoot != null) {
+                    recycleNode(activeRoot)
+                }
+            }
             if (currentPkg != targetPkg) {
                 Log.i(TAG, "Current active window package ($currentPkg) is not $targetPkg. Bringing target app to foreground.")
                 val launchIntent = packageManager.getLaunchIntentForPackage(targetPkg)?.apply {
@@ -1881,6 +2070,10 @@ open class RapidoAccessibilityService : AccessibilityService() {
 
             var clicked = false
             val cardBounds = offer.bounds
+            val (screenWidthF, screenHeightF) = getScreenDimensionsPx()
+            val screenWidthPx = screenWidthF.toInt()
+            val screenHeightPx = screenHeightF.toInt()
+            val targetPkg = getEffectiveTargetPackage()
 
             // 1. Search strictly within card bounds across active windows
             val rootWindows = getAllRootWindows()
@@ -1902,8 +2095,10 @@ open class RapidoAccessibilityService : AccessibilityService() {
                             clicked = clickable.performAction(AccessibilityNodeInfo.ACTION_CLICK)
                             Log.i(TAG, "executeCardRejectClick: in-bounds ACTION_CLICK success=$clicked")
                             if (!clicked && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                                bringTargetAppToForeground()
-                                delay(250L)
+                                if (shouldBringTargetToForeground(clickable, rootWindows, targetPkg, screenWidthPx, screenHeightPx, cardBounds)) {
+                                    bringTargetAppToForeground()
+                                    delay(100L)
+                                }
                                 clicked = dispatchTapGesture(clickable)
                                 Log.i(TAG, "executeCardRejectClick: fallback gesture success=$clicked")
                             }
@@ -1911,8 +2106,10 @@ open class RapidoAccessibilityService : AccessibilityService() {
                                 recycleNode(clickable)
                             }
                         } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                            bringTargetAppToForeground()
-                            delay(250L)
+                            if (shouldBringTargetToForeground(targetNode, rootWindows, targetPkg, screenWidthPx, screenHeightPx, cardBounds)) {
+                                bringTargetAppToForeground()
+                                delay(100L)
+                            }
                             clicked = dispatchTapGesture(targetNode)
                             Log.i(TAG, "executeCardRejectClick: fallback gesture on targetNode success=$clicked")
                         }
@@ -1929,40 +2126,32 @@ open class RapidoAccessibilityService : AccessibilityService() {
 
             // 2. Fallback coordinate tap heuristic targeting typical bottom-left area of card bounds
             if (!clicked && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && !cardBounds.isEmpty) {
-                val (screenWidth, screenHeight) = getScreenDimensionsPx()
-
-                // Target the left-most 15-20% and bottom 20% of the offer card (Pass/Reject button location)
                 val rawTapX = cardBounds.left + (cardBounds.width() * 0.15f)
                 val rawTapY = cardBounds.bottom - (cardBounds.height() * 0.2f)
 
-                // Clamp strictly within card bounds and physical screen resolution
                 val tapX = rawTapX.coerceIn(cardBounds.left.toFloat(), (cardBounds.right - 1).toFloat())
-                    .coerceIn(0f, screenWidth - 1f)
+                    .coerceIn(0f, screenWidthF - 1f)
                 val tapY = rawTapY.coerceIn(cardBounds.top.toFloat(), (cardBounds.bottom - 1).toFloat())
-                    .coerceIn(0f, screenHeight - 1f)
+                    .coerceIn(0f, screenHeightF - 1f)
 
-                bringTargetAppToForeground()
-                delay(250L)
                 clicked = dispatchTapAtCoordinates(tapX, tapY, cardBounds)
                 Log.i(TAG, "executeCardRejectClick: coordinate fallback tap at ($tapX, $tapY) success=$clicked")
             }
 
-            // Debounce: 400ms debounce upon success so next offer is not missed; standard debounce on failure
-            lastProcessTime = if (clicked) {
-                SystemClock.elapsedRealtime() + REJECT_DEBOUNCE_MS
-            } else {
-                SystemClock.elapsedRealtime()
-            }
+            // Never lock out incoming valid orders with a blind post-reject cooldown
+            lastProcessTime = SystemClock.elapsedRealtime()
 
             AppSettings.addLog(
                 title = if (clicked) "Order Auto-Dismissed" else "Reject Attempted",
-                message = if (clicked) "Dismissed card via Reject action. (${evaluation.decisionReason}). Debounce active (400ms)."
+                message = if (clicked) "Dismissed card via Reject action. (${evaluation.decisionReason})."
                 else "Reject button not found in card bounds; letting offer time out naturally.",
                 severity = if (clicked) LogSeverity.REJECTED else LogSeverity.INFO,
                 evaluation = evaluation
             )
             broadcastLog("Auto-reject executed: $clicked (${evaluation.decisionReason})")
             return clicked
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e(TAG, "Error executing card reject click", e)
             lastProcessTime = SystemClock.elapsedRealtime()
@@ -2198,20 +2387,27 @@ open class RapidoAccessibilityService : AccessibilityService() {
 
         try {
             val hasAuthoritativeViewId = clickable != null && !clickable.viewIdResourceName.isNullOrBlank()
-            if (clickable != null) {
+            val adaptiveGesturePreferred = AppSettings.isAdaptiveClickEnabled(this) &&
+                SmartOptimizationEngine.shouldPreferDirectGesture(isAdaptiveEnabled = true)
+
+            if (clickable != null && !(hasAuthoritativeViewId && adaptiveGesturePreferred)) {
+                lastClickAttemptStrategy = if (hasAuthoritativeViewId) {
+                    ClickAttemptStrategy.ACTION_CLICK
+                } else {
+                    ClickAttemptStrategy.COMPOSE_GESTURE
+                }
                 clicked = clickable.performAction(AccessibilityNodeInfo.ACTION_CLICK)
                 Log.i(
                     TAG,
                     "executeCardAcceptClick: fresh in-bounds ACTION_CLICK success=$clicked (hasAuthoritativeViewId=$hasAuthoritativeViewId)"
                 )
+            } else if (clickable != null && hasAuthoritativeViewId && adaptiveGesturePreferred) {
+                Log.i(TAG, "SmartOptimizationEngine: Direct fast gesture learned on this device, bypassing slow ACTION_CLICK")
             } else {
                 Log.i(TAG, "executeCardAcceptClick: no clickable button widget found within button size constraints")
             }
 
             if (clickable == null || !hasAuthoritativeViewId) {
-                // Jetpack Compose / anonymous button (blank viewIdResourceName) or non-clickable leaf:
-                // Dispatch coordinate tap gesture immediately with zero 450ms delay so total tap stays within 300–800ms.
-                // Guard against oversized whole-card targets so we never blind-tap the card middle instead of Accept.
                 val targetBounds = Rect()
                 targetNode.getBoundsInScreen(targetBounds)
                 val targetLabel = (targetNode.text?.toString() ?: targetNode.contentDescription?.toString() ?: "").trim()
@@ -2231,16 +2427,15 @@ open class RapidoAccessibilityService : AccessibilityService() {
                     null
                 }
 
-                // If Compose ACTION_CLICK returned true, quickly verify it didn't already dismiss the popup
-                // before sending a physical coordinate tap (which could hit the underlying screen).
                 var skipDuplicateGesture = false
-                if (clicked && clickable != null && !hasAuthoritativeViewId) {
+                if (clicked && clickable != null && !hasAuthoritativeViewId && candidateWindows.isNotEmpty()) {
                     delay(35L)
                     val postComposeRoots = getAllRootWindows()
                     try {
-                        if (postComposeRoots.isNotEmpty() && !hasActiveRideOfferOnScreen(postComposeRoots)) {
-                            skipDuplicateGesture = true
-                        }
+                        skipDuplicateGesture = shouldSkipCoordinateFallbackAfterComposeClick(
+                            postComposeRoots = postComposeRoots,
+                            liveCardBounds = liveCardBounds
+                        )
                     } finally {
                         for (r in postComposeRoots) recycleNode(r)
                     }
@@ -2259,6 +2454,7 @@ open class RapidoAccessibilityService : AccessibilityService() {
                         delay(100L)
                     }
                     val gestureNode = clickable ?: safeChildAccept ?: targetNode
+                    lastClickAttemptStrategy = ClickAttemptStrategy.COMPOSE_GESTURE
                     val gestureDispatched = try {
                         FloatingOverlayService.setTemporarilyUntouchable(true)
                         executeAutoAcceptGesture(gestureNode, randomComposeTapDurationMs())
@@ -2271,9 +2467,15 @@ open class RapidoAccessibilityService : AccessibilityService() {
                 if (safeChildAccept != null) {
                     recycleNode(safeChildAccept)
                 }
+            } else if (hasAuthoritativeViewId && adaptiveGesturePreferred && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                lastClickAttemptStrategy = ClickAttemptStrategy.COORDINATE_TAP
+                clicked = try {
+                    FloatingOverlayService.setTemporarilyUntouchable(true)
+                    executeAutoAcceptGesture(targetNode)
+                } finally {
+                    FloatingOverlayService.setTemporarilyUntouchable(false)
+                }
             } else if (clicked) {
-                // Authoritative non-blank viewIdResourceName + ACTION_CLICK succeeded:
-                // verify whether the card or accept button is still on screen after 450ms
                 delay(450L)
                 val postClickWindows = getAllRootWindows()
                 var stillPresent = false
@@ -2310,6 +2512,7 @@ open class RapidoAccessibilityService : AccessibilityService() {
                             delay(100L)
                         }
                         var gestureDispatched = false
+                        lastClickAttemptStrategy = ClickAttemptStrategy.COORDINATE_TAP
                         try {
                             FloatingOverlayService.setTemporarilyUntouchable(true)
                             val freshRoots = getAllRootWindows()
@@ -2339,8 +2542,6 @@ open class RapidoAccessibilityService : AccessibilityService() {
                     }
                 }
             } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                // Authoritative viewIdResourceName clickable existed, but ACTION_CLICK returned false:
-                // immediately fallback to coordinate tap on the actual Accept button node
                 if (allowForegroundBring && !isOverlayTarget && shouldBringTargetToForeground(
                         targetNode = targetNode,
                         rootWindows = candidateWindows,
@@ -2350,8 +2551,9 @@ open class RapidoAccessibilityService : AccessibilityService() {
                     )
                 ) {
                     bringTargetAppToForeground()
-                    delay(250L)
+                    delay(120L)
                 }
+                lastClickAttemptStrategy = ClickAttemptStrategy.COORDINATE_TAP
                 clicked = try {
                     FloatingOverlayService.setTemporarilyUntouchable(true)
                     executeAutoAcceptGesture(targetNode)
@@ -2368,6 +2570,30 @@ open class RapidoAccessibilityService : AccessibilityService() {
         return clicked
     }
 
+    @androidx.annotation.VisibleForTesting
+    internal fun shouldSkipCoordinateFallbackAfterComposeClick(
+        postComposeRoots: List<AccessibilityNodeInfo>,
+        liveCardBounds: Rect
+    ): Boolean {
+        if (postComposeRoots.isEmpty() || !hasActiveRideOfferOnScreen(postComposeRoots)) {
+            return true
+        }
+        if (liveCardBounds.isEmpty) {
+            return false
+        }
+        val cardAcceptStillEnabled = postComposeRoots.any { postRoot ->
+            val remainingNode = findAcceptNodeInBounds(postRoot, liveCardBounds)
+            if (remainingNode != null) {
+                val stillEnabled = remainingNode.isEnabled
+                recycleNode(remainingNode)
+                stillEnabled
+            } else {
+                false
+            }
+        }
+        return !cardAcceptStillEnabled
+    }
+
     /**
      * Executes the acceptance click specifically within the card's bounding box and verifies transition
      * to eliminate false-positive acceptance logs and announcements.
@@ -2376,17 +2602,21 @@ open class RapidoAccessibilityService : AccessibilityService() {
     internal suspend fun executeCardAcceptClick(
         offer: ParsedRideOffer,
         evaluation: RideEvaluation,
-        retainedAcceptNode: AccessibilityNodeInfo? = null
+        retainedAcceptNode: AccessibilityNodeInfo? = null,
+        isSingleOffer: Boolean = false,
+        runnerUpOffers: List<Pair<ParsedRideOffer, RideEvaluation>> = emptyList(),
+        isFallbackAttempt: Boolean = false
     ) {
         acquireBriefWakeLock(5000L)
-        isPendingExecution = true
+        markPendingExecution(true)
         lastProcessTime = SystemClock.elapsedRealtime()
+        lastClickAttemptStrategy = ClickAttemptStrategy.ACTION_CLICK
 
         var clicked = false
         var liveCardBounds = offer.bounds
+        var shouldAttemptRunnerUpFallback = false
 
         try {
-            // Re-verify Global Kill Switch, Ban status, Licensing & Auto-Click toggle after the randomized delay
             if (!GlobalAdminManager.canExecuteActions(this)) {
                 Log.w(TAG, "executeCardAcceptClick blocked: Global kill switch active, clock drift, or user banned.")
                 AppSettings.addLog(
@@ -2415,23 +2645,47 @@ open class RapidoAccessibilityService : AccessibilityService() {
                 return
             }
 
-            // 1. Fresh Card Re-Parse & Accept Node Lookup after acceptDelayMs:
-            // Cards on Rapido's order list often shift vertically when another card expires/enters.
-            // Re-parse current windows and match the live card before clicking or tapping.
             val (screenWFloat, screenHFloat) = getScreenDimensionsPx()
             val screenWidthPx = screenWFloat.toInt()
             val screenHeightPx = screenHFloat.toInt()
             val targetPkg = getEffectiveTargetPackage()
 
             val rootWindows = getAllRootWindows()
-            var isOverlayTarget = false
+            var isOverlayTarget = isApplicationOverlayWindow(retainedAcceptNode)
             var hasVisibleTargetWindow = false
             try {
                 val candidateWindows = rootWindows.filter { !isFloatingWidgetOrBubble(it) }
-                isOverlayTarget = candidateWindows.any { isApplicationOverlayWindow(it) }
+                isOverlayTarget = isOverlayTarget || candidateWindows.any { isApplicationOverlayWindow(it) }
                 hasVisibleTargetWindow = candidateWindows.any { (it.packageName?.toString() ?: "") == targetPkg }
 
-                val liveOffers = if (candidateWindows.isNotEmpty()) {
+                if (isSingleOffer && retainedAcceptNode != null) {
+                    val refreshedOk = try {
+                        retainedAcceptNode.refresh()
+                    } catch (_: Exception) {
+                        false
+                    }
+                    if (refreshedOk && retainedAcceptNode.isEnabled) {
+                        val refreshedBounds = Rect()
+                        retainedAcceptNode.getBoundsInScreen(refreshedBounds)
+                        val totalAccepts = candidateWindows.sumOf {
+                            RideOfferParser.countAcceptNodesInSubtree(it, maxCount = 2, screenWidthPx = screenWidthPx)
+                        }
+                        if (!refreshedBounds.isEmpty && totalAccepts <= 1) {
+                            clicked = tryAcceptUsingTargetNode(
+                                targetNode = retainedAcceptNode,
+                                liveCardBounds = liveCardBounds,
+                                candidateWindows = candidateWindows,
+                                targetPkg = targetPkg,
+                                screenWidthPx = screenWidthPx,
+                                screenHeightPx = screenHeightPx,
+                                isOverlayTarget = isOverlayTarget,
+                                allowForegroundBring = true
+                            )
+                        }
+                    }
+                }
+
+                val liveOffers = if (!clicked && candidateWindows.isNotEmpty()) {
                     RideOfferParser.parseCards(candidateWindows, screenWidthPx)
                 } else {
                     emptyList()
@@ -2452,7 +2706,7 @@ open class RapidoAccessibilityService : AccessibilityService() {
                 }
 
                 val targetAcceptButton = liveAcceptButton
-                if (targetAcceptButton != null) {
+                if (!clicked && targetAcceptButton != null) {
                     try {
                         clicked = tryAcceptUsingTargetNode(
                             targetNode = targetAcceptButton,
@@ -2467,6 +2721,8 @@ open class RapidoAccessibilityService : AccessibilityService() {
                     } finally {
                         recycleNode(targetAcceptButton)
                     }
+                } else if (targetAcceptButton != null) {
+                    recycleNode(targetAcceptButton)
                 }
 
                 if (!clicked) {
@@ -2495,7 +2751,6 @@ open class RapidoAccessibilityService : AccessibilityService() {
                 }
             }
 
-            // 2. Fall back to pre-delay retainedAcceptNode if fresh lookup did not succeed
             if (!clicked && retainedAcceptNode != null) {
                 try {
                     val maxBtnHeight = maxButtonHeightPx()
@@ -2513,6 +2768,11 @@ open class RapidoAccessibilityService : AccessibilityService() {
                         val hasRetainedAuthoritativeViewId =
                             clickableTarget != null && !clickableTarget.viewIdResourceName.isNullOrBlank()
                         if (clickableTarget != null) {
+                            lastClickAttemptStrategy = if (hasRetainedAuthoritativeViewId) {
+                                ClickAttemptStrategy.ACTION_CLICK
+                            } else {
+                                ClickAttemptStrategy.COMPOSE_GESTURE
+                            }
                             clicked = clickableTarget.performAction(AccessibilityNodeInfo.ACTION_CLICK)
                             Log.i(
                                 TAG,
@@ -2526,6 +2786,7 @@ open class RapidoAccessibilityService : AccessibilityService() {
                                 isNodeOversizedForCard(rBounds, liveCardBounds, maxBtnHeight)
                             if (!retainedOversized && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
                                 val gestureNode = clickableTarget ?: retainedAcceptNode
+                                lastClickAttemptStrategy = ClickAttemptStrategy.COMPOSE_GESTURE
                                 val gestureDispatched = try {
                                     FloatingOverlayService.setTemporarilyUntouchable(true)
                                     executeAutoAcceptGesture(gestureNode, randomComposeTapDurationMs())
@@ -2557,6 +2818,7 @@ open class RapidoAccessibilityService : AccessibilityService() {
                             }
                             if (stillPresent && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
                                 Log.w(TAG, "executeCardAcceptClick: retainedAcceptNode still on screen after 450ms. Dispatching coordinate tap on retainedAcceptNode.")
+                                lastClickAttemptStrategy = ClickAttemptStrategy.COORDINATE_TAP
                                 clicked = try {
                                     FloatingOverlayService.setTemporarilyUntouchable(true)
                                     executeAutoAcceptGesture(retainedAcceptNode)
@@ -2565,6 +2827,7 @@ open class RapidoAccessibilityService : AccessibilityService() {
                                 }
                             }
                         } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                            lastClickAttemptStrategy = ClickAttemptStrategy.COORDINATE_TAP
                             clicked = try {
                                 FloatingOverlayService.setTemporarilyUntouchable(true)
                                 executeAutoAcceptGesture(retainedAcceptNode)
@@ -2577,20 +2840,17 @@ open class RapidoAccessibilityService : AccessibilityService() {
                             recycleNode(clickableTarget)
                         }
                     }
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     Log.w(TAG, "executeCardAcceptClick: fallback retainedAcceptNode click failed", e)
                 }
             }
 
-            // 3. Fallback coordinate tap heuristic targeting bottom yellow Accept button of live card bounds
             if (!clicked && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && !liveCardBounds.isEmpty) {
                 val (screenWidth, screenHeight) = getScreenDimensionsPx()
-
-                // Target the wide yellow Accept button (center-right 65% across width, 12% up from card bottom)
                 val rawTapX = liveCardBounds.right - (liveCardBounds.width() * 0.35f)
                 val rawTapY = liveCardBounds.bottom - (liveCardBounds.height() * 0.12f)
-
-                // Clamp strictly within liveCardBounds and physical screen resolution
                 val tapX = rawTapX.coerceIn(liveCardBounds.left.toFloat(), (liveCardBounds.right - 1).toFloat())
                     .coerceIn(0f, screenWidth - 1f)
                 val tapY = rawTapY.coerceIn(liveCardBounds.top.toFloat(), (liveCardBounds.bottom - 1).toFloat())
@@ -2600,8 +2860,9 @@ open class RapidoAccessibilityService : AccessibilityService() {
                 val cardOnScreen = Rect.intersects(liveCardBounds, screenRect)
                 if (!isOverlayTarget && (!hasVisibleTargetWindow || !cardOnScreen)) {
                     bringTargetAppToForeground()
-                    delay(250L)
+                    delay(120L)
                 }
+                lastClickAttemptStrategy = ClickAttemptStrategy.COORDINATE_TAP
                 clicked = try {
                     FloatingOverlayService.setTemporarilyUntouchable(true)
                     dispatchTapAtCoordinates(tapX, tapY, liveCardBounds)
@@ -2611,10 +2872,20 @@ open class RapidoAccessibilityService : AccessibilityService() {
                 Log.i(TAG, "executeCardAcceptClick: coordinate fallback tap at ($tapX, $tapY) success=$clicked")
             }
 
+            val adaptiveEnabled = AppSettings.isAdaptiveClickEnabled(this)
             if (clicked) {
-                // Wait-for-Success State Machine: Verify screen transition before marking order as accepted
                 broadcastLog("Accept clicked. Verifying order confirmation with Rapido...")
                 val result = verifyAcceptanceTransition(offer, evaluation, liveCardBounds)
+                SmartOptimizationEngine.recordClickAttempt(
+                    context = this,
+                    strategyUsed = lastClickAttemptStrategy,
+                    acceptanceState = result,
+                    clicked = true,
+                    fare = offer.totalFare ?: evaluation.totalCurrency,
+                    pickupKm = offer.pickupDistanceKm,
+                    dropKm = offer.dropDistanceKm,
+                    isAdaptiveEnabled = adaptiveEnabled
+                )
 
                 when (result) {
                     AcceptanceState.CONFIRMED_ACCEPTED -> {
@@ -2634,23 +2905,24 @@ open class RapidoAccessibilityService : AccessibilityService() {
                     }
                     AcceptanceState.REJECTED_OR_TAKEN -> {
                         lastProcessTime = SystemClock.elapsedRealtime()
+                        shouldAttemptRunnerUpFallback = !isFallbackAttempt && runnerUpOffers.isNotEmpty()
                         AppSettings.addLog(
                             title = "Order Missed / Already Taken",
-                            message = "Accept click was dispatched for ₹${offer.totalFare?.toInt()}, but order was taken by another captain or expired.",
+                            message = "Accept click was dispatched for ₹${offer.totalFare?.toInt()}, but order was taken by another captain or expired.${if (shouldAttemptRunnerUpFallback) " Trying next best order..." else ""}",
                             severity = LogSeverity.WARNING,
                             evaluation = evaluation
                         )
-                        broadcastLog("Order missed: Taken by another captain or expired.")
+                        broadcastLog("Order missed: Taken/expired.${if (shouldAttemptRunnerUpFallback) " Switching to next best order..." else ""}")
                     }
                     AcceptanceState.STALLED_OR_TIMED_OUT -> {
                         lastProcessTime = SystemClock.elapsedRealtime()
-                        // Remove from processedOfferIds so the still-visible card can be retried on next accessibility event
+                        shouldAttemptRunnerUpFallback = !isFallbackAttempt && runnerUpOffers.isNotEmpty()
                         synchronized(processedOfferIds) {
                             processedOfferIds.remove(offer.id)
                         }
                         AppSettings.addLog(
                             title = "Order Acceptance Stalled",
-                            message = "Accept button was clicked, but order screen did not transition within 3.5s. Removed from processedOfferIds for retry.",
+                            message = "Accept button was clicked, but order screen did not transition. Removed from processedOfferIds for retry.",
                             severity = LogSeverity.WARNING,
                             evaluation = evaluation
                         )
@@ -2658,19 +2930,31 @@ open class RapidoAccessibilityService : AccessibilityService() {
                     }
                 }
             } else {
+                SmartOptimizationEngine.recordClickAttempt(
+                    context = this,
+                    strategyUsed = lastClickAttemptStrategy,
+                    acceptanceState = null,
+                    clicked = false,
+                    fare = offer.totalFare,
+                    pickupKm = offer.pickupDistanceKm,
+                    dropKm = offer.dropDistanceKm,
+                    isAdaptiveEnabled = adaptiveEnabled
+                )
                 lastProcessTime = SystemClock.elapsedRealtime()
-                // Remove from processedOfferIds so the still-visible card can be retried on next accessibility event
+                shouldAttemptRunnerUpFallback = !isFallbackAttempt && runnerUpOffers.isNotEmpty()
                 synchronized(processedOfferIds) {
                     processedOfferIds.remove(offer.id)
                 }
                 AppSettings.addLog(
                     title = "Click Attempt Failed",
-                    message = "Accept button could not be clicked within card boundaries. Removed from processedOfferIds for retry.",
+                    message = "Accept button could not be clicked within card boundaries.${if (shouldAttemptRunnerUpFallback) " Trying backup order..." else ""}",
                     severity = LogSeverity.WARNING,
                     evaluation = evaluation
                 )
                 broadcastLog("Accept button could not be clicked.")
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e(TAG, "Error executing card accept click", e)
             lastProcessTime = SystemClock.elapsedRealtime()
@@ -2679,16 +2963,103 @@ open class RapidoAccessibilityService : AccessibilityService() {
             }
         } finally {
             recycleNode(retainedAcceptNode)
-            isPendingExecution = false
+            markPendingExecution(false)
             releaseWakeLock()
+        }
+
+        // Instant Multi-Order Runner-Up Fallback: if #1 was taken/failed and another valid card is live on screen,
+        // execute it immediately without waiting for the next accessibility event!
+        if (shouldAttemptRunnerUpFallback && isServiceRunning) {
+            attemptRunnerUpFallback(runnerUpOffers)
         }
     }
 
+    @androidx.annotation.VisibleForTesting
+    internal suspend fun attemptRunnerUpFallback(runnerUpOffers: List<Pair<ParsedRideOffer, RideEvaluation>>) {
+        if (runnerUpOffers.isEmpty() || !isServiceRunning) return
+        if (!AppSettings.isAutoAcceptEnabled(this) ||
+            !AppSettings.isAutoClickEnabled(this) ||
+            !GlobalAdminManager.canExecuteActions(this) ||
+            !LicenseManager.hasAnyAutoAcceptCapability()
+        ) {
+            return
+        }
+
+        val rootWindows = getAllRootWindows()
+        var chosenLiveOffer: ParsedRideOffer? = null
+        var chosenEval: RideEvaluation? = null
+        var chosenBtnCopy: AccessibilityNodeInfo? = null
+        try {
+            val candidateWindows = rootWindows.filter { !isFloatingWidgetOrBubble(it) }
+            if (candidateWindows.isEmpty()) return
+            val screenWidthPx = getScreenDimensionsPx().first.toInt()
+            val liveOffers = RideOfferParser.parseCards(candidateWindows, screenWidthPx)
+            try {
+                for ((runnerOffer, runnerEval) in runnerUpOffers) {
+                    val liveMatch = findMatchingLiveOffer(runnerOffer, liveOffers) ?: continue
+                    val alreadyProcessed = synchronized(processedOfferIds) {
+                        processedOfferIds.contains(liveMatch.id) || processedOfferIds.contains(runnerOffer.id)
+                    }
+                    if (alreadyProcessed) continue
+                    chosenLiveOffer = liveMatch
+                    chosenEval = runnerEval
+                    chosenBtnCopy = liveMatch.acceptButton?.let {
+                        try {
+                            @Suppress("DEPRECATION")
+                            AccessibilityNodeInfo.obtain(it)
+                        } catch (_: Exception) {
+                            null
+                        }
+                    }
+                    break
+                }
+            } finally {
+                liveOffers.forEach { it.acceptButton?.let { btn -> recycleNode(btn) } }
+            }
+        } finally {
+            for (r in rootWindows) recycleNode(r)
+        }
+
+        val fallbackOffer = chosenLiveOffer ?: return
+        val fallbackEval = chosenEval ?: return
+        synchronized(processedOfferIds) {
+            if (processedOfferIds.size >= maxProcessedHistory) {
+                processedOfferIds.remove(processedOfferIds.iterator().next())
+            }
+            processedOfferIds.add(fallbackOffer.id)
+        }
+        AppSettings.addLog(
+            title = "Multi-Order Backup Executing",
+            message = "Switching to runner-up order ₹${fallbackOffer.totalFare?.toInt() ?: 0} immediately...",
+            severity = LogSeverity.MATCH_ACCEPTED,
+            evaluation = fallbackEval
+        )
+        executeCardAcceptClick(
+            offer = fallbackOffer,
+            evaluation = fallbackEval,
+            retainedAcceptNode = chosenBtnCopy,
+            isSingleOffer = false,
+            runnerUpOffers = emptyList(),
+            isFallbackAttempt = true
+        )
+    }
+
+    private fun hasAcceptButtonInBounds(rootWindows: List<AccessibilityNodeInfo>, cardBounds: Rect): Boolean {
+        if (cardBounds.isEmpty) return false
+        for (root in rootWindows) {
+            val node = findAcceptNodeInBounds(root, cardBounds)
+            if (node != null) {
+                recycleNode(node)
+                return true
+            }
+        }
+        return false
+    }
+
     /**
-     * Polls the active screen state for up to 3.5 seconds after an accept click has been dispatched
-     * to eliminate false-positives.
-     * Verifies that the order was actually won (active navigation/trip UI appears or offer card
-     * cleanly disappears without error toasts).
+     * Polls active screen state for up to 2.4 seconds after an accept click to verify transition.
+     * Supports multi-order screens by tracking whether the SPECIFIC clicked card disappeared
+     * instead of treating unrelated remaining cards as a stall.
      */
     @androidx.annotation.VisibleForTesting
     internal suspend fun verifyAcceptanceTransition(
@@ -2696,27 +3067,44 @@ open class RapidoAccessibilityService : AccessibilityService() {
         evaluation: RideEvaluation,
         cardBounds: Rect
     ): AcceptanceState = withContext(Dispatchers.Default) {
-        acquireBriefWakeLock(4000L)
+        acquireBriefWakeLock(3500L)
         val startTime = SystemClock.elapsedRealtime()
-        val timeoutMs = 3500L
-        val pollIntervalMs = 250L
+        val timeoutMs = 2400L
+        val pollIntervalMs = 200L
+        val maxPolls = (timeoutMs / pollIntervalMs).toInt().coerceAtLeast(1)
+        val screenWidthPx = getScreenDimensionsPx().first.toInt()
 
-        // Wait initial 250ms for Rapido network request and UI response dispatch
         delay(pollIntervalMs)
+        var pollIndex = 1
 
-        while (SystemClock.elapsedRealtime() - startTime < timeoutMs && isServiceRunning) {
+        while (pollIndex < maxPolls &&
+            (SystemClock.elapsedRealtime() - startTime) < timeoutMs &&
+            isServiceRunning
+        ) {
+            val elapsed = maxOf(SystemClock.elapsedRealtime() - startTime, pollIndex * pollIntervalMs)
             val rootWindows = getAllRootWindows()
             try {
-                // 1. Check for Rejection / Missed / Error indicators
                 if (hasRejectionOrMissedIndicators(rootWindows)) {
                     Log.w(TAG, "verifyAcceptanceTransition: detected rejection/expired toast on screen.")
                     return@withContext AcceptanceState.REJECTED_OR_TAKEN
                 }
 
-                // 2. Check for Active Trip / Navigation nodes
                 if (hasActiveTripIndicators(rootWindows)) {
                     Log.i(TAG, "verifyAcceptanceTransition: active trip transition confirmed (OTP/Start Ride/Navigate detected).")
                     return@withContext AcceptanceState.CONFIRMED_ACCEPTED
+                }
+
+                // Multi-order fast check: if after >=600ms other cards remain live on screen
+                // while OUR clicked card cleanly vanished, return immediately instead of waiting full timeout.
+                if (elapsed >= 600L && !cardBounds.isEmpty) {
+                    val liveOffers = RideOfferParser.parseCards(rootWindows, screenWidthPx)
+                    val ourCardStillLive = findMatchingLiveOffer(offer, liveOffers) != null ||
+                        hasAcceptButtonInBounds(rootWindows, cardBounds)
+                    liveOffers.forEach { it.acceptButton?.let { btn -> recycleNode(btn) } }
+                    if (liveOffers.isNotEmpty() && !ourCardStillLive) {
+                        Log.w(TAG, "verifyAcceptanceTransition: multi-order card ₹${offer.totalFare?.toInt()} vanished cleanly while ${liveOffers.size} other card(s) remain.")
+                        return@withContext AcceptanceState.REJECTED_OR_TAKEN
+                    }
                 }
             } finally {
                 for (root in rootWindows) {
@@ -2724,10 +3112,10 @@ open class RapidoAccessibilityService : AccessibilityService() {
                 }
             }
 
+            pollIndex++
             delay(pollIntervalMs)
         }
 
-        // Final inspection after timeout
         val finalWindows = getAllRootWindows()
         try {
             if (hasRejectionOrMissedIndicators(finalWindows)) {
@@ -2737,11 +3125,21 @@ open class RapidoAccessibilityService : AccessibilityService() {
                 Log.i(TAG, "verifyAcceptanceTransition: active trip transition confirmed on final check.")
                 return@withContext AcceptanceState.CONFIRMED_ACCEPTED
             }
-            val stillHasOffer = hasActiveRideOfferOnScreen(finalWindows)
-            if (!stillHasOffer) {
-                // The offer card disappeared/expired without active trip confirmation -> order expired or taken
-                Log.w(TAG, "verifyAcceptanceTransition: offer card disappeared but no active trip indicators found. Marked as expired/taken.")
-                return@withContext AcceptanceState.REJECTED_OR_TAKEN
+            if (!cardBounds.isEmpty) {
+                val finalLiveOffers = RideOfferParser.parseCards(finalWindows, screenWidthPx)
+                val ourCardStillPresent = findMatchingLiveOffer(offer, finalLiveOffers) != null ||
+                    hasAcceptButtonInBounds(finalWindows, cardBounds)
+                finalLiveOffers.forEach { it.acceptButton?.let { btn -> recycleNode(btn) } }
+                if (!ourCardStillPresent) {
+                    Log.w(TAG, "verifyAcceptanceTransition: target card disappeared without active trip indicators.")
+                    return@withContext AcceptanceState.REJECTED_OR_TAKEN
+                }
+            } else {
+                val stillHasOffer = hasActiveRideOfferOnScreen(finalWindows)
+                if (!stillHasOffer) {
+                    Log.w(TAG, "verifyAcceptanceTransition: offer card disappeared without active trip indicators.")
+                    return@withContext AcceptanceState.REJECTED_OR_TAKEN
+                }
             }
         } finally {
             for (root in finalWindows) {
@@ -2871,21 +3269,88 @@ open class RapidoAccessibilityService : AccessibilityService() {
     }
 
     /**
-     * Traversal logic that checks both rootInActiveWindow and loops through windows using
-     * window.root (for API level 21+) to capture text and nodes from background overlays,
-     * floating dialogs, and SYSTEM_ALERT_WINDOW overlays.
+     * Walks upward from [event]'s source node to its window root when OEMs (e.g., Xiaomi HyperOS / Android 11-16)
+     * omit floating TYPE_APPLICATION_OVERLAY popups from AccessibilityService.windows while another app is foreground.
+     */
+    @androidx.annotation.VisibleForTesting
+    internal fun extractTargetRootFromEventSource(
+        event: AccessibilityEvent,
+        targetPkg: String
+    ): AccessibilityNodeInfo? {
+        val source = getEventSourceNode(event) ?: return null
+        var current: AccessibilityNodeInfo = source
+        var depth = 0
+        try {
+            while (depth < 30) {
+                val parent = try {
+                    current.parent
+                } catch (_: Exception) {
+                    null
+                } ?: break
+                if (parent === current) break
+                recycleNode(current)
+                current = parent
+                depth++
+            }
+            val rootPkg = current.packageName?.toString() ?: ""
+            val eventPkg = event.packageName?.toString() ?: ""
+            val matchesTarget = rootPkg == targetPkg || (rootPkg.isEmpty() && eventPkg == targetPkg)
+            if (!matchesTarget) {
+                recycleNode(current)
+                return null
+            }
+            return current
+        } catch (e: Exception) {
+            recycleNode(current)
+            Log.w(TAG, "Error walking event.source parent chain: ${e.message}")
+            return null
+        }
+    }
+
+    @androidx.annotation.VisibleForTesting
+    internal fun getAllRootWindowsWithEventFallback(fallbackEventRoot: AccessibilityNodeInfo?): List<AccessibilityNodeInfo> {
+        val roots = getAllRootWindows().toMutableList()
+        if (fallbackEventRoot == null) return roots
+
+        val alreadyPresent = roots.any { existing ->
+            !isFloatingWidgetOrBubble(existing) &&
+                ((fallbackEventRoot.windowId != -1 && existing.windowId == fallbackEventRoot.windowId) ||
+                    existing == fallbackEventRoot)
+        }
+        if (!alreadyPresent) {
+            try {
+                @Suppress("DEPRECATION")
+                roots.add(AccessibilityNodeInfo.obtain(fallbackEventRoot))
+            } catch (_: Exception) {
+            }
+        }
+        return roots
+    }
+
+    /**
+     * Traversal logic that checks rootInActiveWindow, windows (API 21+), and windowsOnAllDisplays (API 30+)
+     * to capture floating dialogs and TYPE_APPLICATION_OVERLAY popups over other apps.
      */
     open fun getAllRootWindows(): List<AccessibilityNodeInfo> {
         val rootList = mutableListOf<AccessibilityNodeInfo>()
         val seenWindowIds = mutableSetOf<Int>()
 
         val targetPkg = getEffectiveTargetPackage()
+        val ownPkg = try {
+            packageName ?: ""
+        } catch (_: Exception) {
+            ""
+        }
 
         // 1. Check primary active window root (strictly ignore own app and non-target packages)
-        val activeRoot = rootInActiveWindow
+        val activeRoot = try {
+            rootInActiveWindow
+        } catch (_: Exception) {
+            null
+        }
         if (activeRoot != null) {
             val rootPkg = activeRoot.packageName?.toString() ?: ""
-            if (rootPkg == packageName || (rootPkg.isNotEmpty() && rootPkg != targetPkg)) {
+            if ((ownPkg.isNotEmpty() && rootPkg == ownPkg) || (rootPkg.isNotEmpty() && rootPkg != targetPkg)) {
                 recycleNode(activeRoot)
             } else {
                 rootList.add(activeRoot)
@@ -2896,7 +3361,7 @@ open class RapidoAccessibilityService : AccessibilityService() {
         // 2. Multi-Window & Overlay Support: loop through windows for system overlays and dialogs (API 21+)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
             try {
-                val currentWindows = windows
+                val currentWindows = windows ?: emptyList()
                 for (window in currentWindows) {
                     try {
                         val windowId = window.id
@@ -2905,7 +3370,7 @@ open class RapidoAccessibilityService : AccessibilityService() {
                         }
                         val windowRoot = window.root ?: continue
                         val winPkg = windowRoot.packageName?.toString() ?: ""
-                        if (winPkg == packageName || (winPkg.isNotEmpty() && winPkg != targetPkg)) {
+                        if ((ownPkg.isNotEmpty() && winPkg == ownPkg) || (winPkg.isNotEmpty() && winPkg != targetPkg)) {
                             recycleNode(windowRoot)
                             continue
                         }
@@ -2921,6 +3386,40 @@ open class RapidoAccessibilityService : AccessibilityService() {
                 }
             } catch (e: Exception) {
                 Log.w(TAG, "Error traversing multi-window hierarchy", e)
+            }
+        }
+
+        // 3. Multi-Display / Secondary Layer Overlay Fallback (API 30+)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            try {
+                val displayWindowsMap = windowsOnAllDisplays
+                for (i in 0 until displayWindowsMap.size()) {
+                    val displayWindows = displayWindowsMap.valueAt(i) ?: continue
+                    for (window in displayWindows) {
+                        try {
+                            val windowId = window.id
+                            if (seenWindowIds.contains(windowId)) {
+                                continue
+                            }
+                            val windowRoot = window.root ?: continue
+                            val winPkg = windowRoot.packageName?.toString() ?: ""
+                            if ((ownPkg.isNotEmpty() && winPkg == ownPkg) || (winPkg.isNotEmpty() && winPkg != targetPkg)) {
+                                recycleNode(windowRoot)
+                                continue
+                            }
+                            rootList.add(windowRoot)
+                            seenWindowIds.add(windowId)
+                        } finally {
+                            @Suppress("DEPRECATION")
+                            try {
+                                window.recycle()
+                            } catch (_: Exception) {
+                            }
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Error traversing windowsOnAllDisplays hierarchy", e)
             }
         }
 
@@ -3246,7 +3745,7 @@ open class RapidoAccessibilityService : AccessibilityService() {
             }
         }
         if (isOverlayActive) {
-            delay(if (overlapsOverlay) 120L else 70L)
+            delay(if (overlapsOverlay) 65L else 20L)
         }
 
         return try {
@@ -3304,7 +3803,7 @@ open class RapidoAccessibilityService : AccessibilityService() {
             if (gestureResult) {
                 lastCoordinateTapTime = SystemClock.uptimeMillis()
                 if (isOverlayActive) {
-                    delay(100L)
+                    delay(45L)
                 }
             }
             gestureResult
@@ -3611,6 +4110,12 @@ open class RapidoAccessibilityService : AccessibilityService() {
         val viewId = (node.viewIdResourceName ?: "").lowercase(Locale.ROOT)
         val className = (node.className?.toString() ?: "").lowercase(Locale.ROOT)
 
+        val bounds = Rect()
+        node.getBoundsInScreen(bounds)
+        val density = Resources.getSystem().displayMetrics.density.let { if (it > 0f) it else 1.0f }
+        val widthDp = if (!bounds.isEmpty) bounds.width() / density else 0f
+        val heightDp = if (!bounds.isEmpty) bounds.height() / density else 0f
+
         val widgetKeywords = listOf(
             "bubble",
             "floating",
@@ -3627,37 +4132,23 @@ open class RapidoAccessibilityService : AccessibilityService() {
 
         val matchesWidget = widgetKeywords.any { viewId.contains(it) || className.contains(it) }
         if (matchesWidget) {
-            val accept = findAcceptNode(node, returnFirstMatch = true)
-            if (accept != null) {
-                recycleNode(accept)
+            if (hasActiveRideOfferOnScreen(listOf(node))) {
+                return false
+            }
+            // Do not mistake a card-sized multi-child offer dialog (e.g. "floating_order_container")
+            // for a small chathead circle during async UI inflation.
+            if (widthDp >= 180f && heightDp >= 140f && node.childCount >= 3) {
                 return false
             }
             return true
         }
 
         // Small floating bubble dimensions check (e.g., chatheads are usually small pills/circles)
-        // Convert raw pixel bounds into density-independent pixels (dp) using Resources.getSystem().displayMetrics.density
-        // before evaluating the size to ensure consistency across varying screen densities (HD, FHD, 4K).
-        val bounds = Rect()
-        node.getBoundsInScreen(bounds)
-        if (!bounds.isEmpty) {
-            val density = Resources.getSystem().displayMetrics.density.let { if (it > 0f) it else 1.0f }
-            val widthDp = bounds.width() / density
-            val heightDp = bounds.height() / density
-
-            if (widthDp in 1f..120f && heightDp in 1f..120f) {
-                val accept = findAcceptNode(node, returnFirstMatch = true)
-                if (accept != null) {
-                    recycleNode(accept)
-                    return false
-                }
-                val reject = findRejectNode(node)
-                if (reject != null) {
-                    recycleNode(reject)
-                    return false
-                }
-                return true
+        if (!bounds.isEmpty && widthDp in 1f..120f && heightDp in 1f..120f) {
+            if (hasActiveRideOfferOnScreen(listOf(node))) {
+                return false
             }
+            return true
         }
 
         return false
@@ -3665,28 +4156,58 @@ open class RapidoAccessibilityService : AccessibilityService() {
 
     /**
      * Strict Check: Returns true ONLY if any candidate window contains an active Accept button,
-     * Reject button, or explicit ride request popup card container.
+     * Reject button, or explicit ride request popup card container (single combined BFS pass per window).
      */
     fun hasActiveRideOfferOnScreen(rootWindows: List<AccessibilityNodeInfo>): Boolean {
         for (root in rootWindows) {
-            // 1. Check for Accept button (fast-path returns immediately on first match)
-            val accept = findAcceptNode(root, returnFirstMatch = true)
-            if (accept != null) {
-                recycleNode(accept)
-                return true
-            }
+            val queue = ArrayDeque<Pair<AccessibilityNodeInfo, Int>>()
+            @Suppress("DEPRECATION")
+            queue.add(Pair(AccessibilityNodeInfo.obtain(root), 0))
+            val startTime = SystemClock.elapsedRealtime()
 
-            // 2. Check for Reject button
-            val reject = findRejectNode(root)
-            if (reject != null) {
-                recycleNode(reject)
-                return true
-            }
+            try {
+                while (queue.isNotEmpty()) {
+                    if (SystemClock.elapsedRealtime() - startTime > MAX_TRAVERSAL_TIMEOUT_MS) {
+                        break
+                    }
+                    val (node, depth) = queue.removeFirst()
+                    try {
+                        val text = TextAnalysisEngine.normalizeUnicodeWhitespace(node.text?.toString() ?: "")
+                        val desc = TextAnalysisEngine.normalizeUnicodeWhitespace(node.contentDescription?.toString() ?: "")
+                        val viewId = node.viewIdResourceName ?: ""
 
-            // 3. Check for explicit Ride Request Popup container
-            val viewId = root.viewIdResourceName ?: ""
-            if (TextAnalysisEngine.isExplicitRideRequest(viewId)) {
-                return true
+                        if (TextAnalysisEngine.isExplicitRideRequest(viewId)) {
+                            return true
+                        }
+                        val isReject = isRapidoRejectId(viewId) || isRejectAction(text) || isRejectAction(desc)
+                        if (isReject && isActionableNodeOrChild(node)) {
+                            return true
+                        }
+                        if (!isReject &&
+                            (isRapidoAcceptId(viewId) || isAcceptAction(text) || isAcceptAction(desc)) &&
+                            isActionableNodeOrChild(node)
+                        ) {
+                            return true
+                        }
+
+                        if (depth < MAX_TRAVERSAL_DEPTH) {
+                            val childCount = node.childCount
+                            for (i in 0 until childCount) {
+                                if (SystemClock.elapsedRealtime() - startTime > MAX_TRAVERSAL_TIMEOUT_MS) {
+                                    break
+                                }
+                                val child = node.getChild(i) ?: continue
+                                queue.add(Pair(child, depth + 1))
+                            }
+                        }
+                    } finally {
+                        recycleNode(node)
+                    }
+                }
+            } finally {
+                while (queue.isNotEmpty()) {
+                    recycleNode(queue.removeFirst().first)
+                }
             }
         }
         return false
