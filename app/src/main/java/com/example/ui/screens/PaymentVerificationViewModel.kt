@@ -222,7 +222,7 @@ class PaymentVerificationViewModel(
             is PaymentVerificationState.Pending -> repository.recheckPendingStatus(
                 context = context.applicationContext,
                 rawUtr = state.utr,
-                selectedTier = _selectedTier.value
+                selectedTier = state.selectedTier
             )
             is PaymentVerificationState.PendingBackgroundReview -> repository.recheckPendingStatus(
                 context = context.applicationContext,

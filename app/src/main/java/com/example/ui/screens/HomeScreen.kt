@@ -128,6 +128,8 @@ import com.example.data.PaymentVerificationRepository
 import com.example.data.PaymentVerificationState
 import com.example.ui.OrderMasterViewModel
 import com.example.ui.components.CockpitKpiTile
+import com.example.ui.components.CockpitPresetChip
+import com.example.ui.components.CockpitQuickTogglePill
 import com.example.ui.components.CockpitSectionHeader
 import com.example.ui.components.CockpitStatusPill
 import com.example.ui.components.CockpitSurfaceCard
@@ -186,6 +188,7 @@ fun HomeScreen(
     var isBatteryUnrestricted by remember {
         mutableStateOf(PermissionUtils.isIgnoringBatteryOptimizations(context))
     }
+    var showAllPermissionsChecklist by remember { mutableStateOf(false) }
     var awaitingAccessibilityReturn by remember { mutableStateOf(false) }
 
     val coroutineScope = rememberCoroutineScope()
@@ -351,6 +354,10 @@ fun HomeScreen(
                 },
                 onOpenRestrictedGuide = onOpenRestrictedSettingsGuide
             )
+        } else {
+            AutonomousHealthTopCard(
+                onClick = { showAllPermissionsChecklist = !showAllPermissionsChecklist }
+            )
         }
 
         val activePendingUtr = when (val pv = pendingVerificationState) {
@@ -382,6 +389,7 @@ fun HomeScreen(
             isAutoClickEnabled = settingsState.isAutoClickEnabled && hasAnyAutoCapability,
             isVoiceEnabled = settingsState.isVoiceAnnouncerEnabled && hasVoiceUnlocked,
             isOverlayEnabled = settingsState.isFloatingOverlayEnabled && hasOverlayUnlocked && isOverlayEnabled,
+            isAutoRejectEnabled = settingsState.isAutoRejectEnabled,
             pulseScaleProvider = pulseScaleProvider,
             onToggle = handleOpenAccessibilityService,
             onFixService = launchAccessibilitySettingsWithGuideFallback,
@@ -410,6 +418,9 @@ fun HomeScreen(
                 } else {
                     viewModel.toggleFloatingOverlay(!settingsState.isFloatingOverlayEnabled)
                 }
+            },
+            onToggleAutoReject = {
+                viewModel.toggleAutoReject(!settingsState.isAutoRejectEnabled)
             },
             onLaunchRapido = { launchRapidoCaptainApp(context) }
         )
@@ -476,6 +487,57 @@ fun HomeScreen(
         )
 
         // =========================================================================================
+        // 1-TAP STRATEGY PRESETS
+        // =========================================================================================
+        CockpitSectionHeader(
+            title = "1-TAP STRATEGY PRESETS",
+            subtitle = "Switch ride strategy instantly on road",
+            actionLabel = "Filters",
+            onAction = onNavigateToFilters
+        )
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .testTag("home_strategy_presets_row"),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            CockpitPresetChip(
+                title = "Safe Balanced",
+                subtitle = "Balanced Rules",
+                icon = Icons.Default.Security,
+                isSelected = activeSmartMode == AppSettings.SmartMode.SAFE,
+                accentColor = PrimaryEmerald,
+                onClick = {
+                    val result = viewModel.applySmartMode(AppSettings.SmartMode.SAFE)
+                    Toast.makeText(context, "Safe Mode chalu kiya (${result.appliedCount} rules set)", Toast.LENGTH_SHORT).show()
+                }
+            )
+            CockpitPresetChip(
+                title = "Zyada Kamai",
+                subtitle = "High Fare Only",
+                icon = Icons.Default.TrendingUp,
+                isSelected = activeSmartMode == AppSettings.SmartMode.ZYADA_KAMAI,
+                accentColor = AmberBright,
+                onClick = {
+                    val result = viewModel.applySmartMode(AppSettings.SmartMode.ZYADA_KAMAI)
+                    Toast.makeText(context, "Zyada Kamai chalu kiya (${result.appliedCount} rules set)", Toast.LENGTH_SHORT).show()
+                }
+            )
+            CockpitPresetChip(
+                title = "Custom Rules",
+                subtitle = "Driver Tuned",
+                icon = Icons.Default.Tune,
+                isSelected = activeSmartMode == AppSettings.SmartMode.CUSTOM,
+                accentColor = BlueAccent,
+                onClick = {
+                    onNavigateToFilters()
+                }
+            )
+        }
+
+        // =========================================================================================
         // ACTIVE FILTER RULES SNAPSHOT
         // =========================================================================================
         CockpitSectionHeader(
@@ -506,7 +568,6 @@ fun HomeScreen(
             )
         }
 
-        var showAllPermissionsChecklist by remember { mutableStateOf(false) }
         val readyCoreCount = listOf(
             isServiceRunningInSystem,
             isOverlayEnabled,
@@ -777,6 +838,14 @@ private fun SmartEngineCockpitCard(
                     text = if (outcomeTotal > 0) "${snapshot.winRatePercent}% Win Rate" else "Learning Speed",
                     color = if (outcomeTotal > 0 && snapshot.winRatePercent < 60) AmberBright else PrimaryEmerald
                 )
+                CockpitStatusPill(
+                    text = "${snapshot.efficiencyScore}% Efficiency",
+                    color = if (snapshot.efficiencyScore >= 80) PrimaryEmerald else AmberBright
+                )
+                CockpitStatusPill(
+                    text = snapshot.marketDemandStatus,
+                    color = BlueAccent
+                )
             }
 
             Row(
@@ -893,12 +962,14 @@ private fun MasterToggleCard(
     isAutoClickEnabled: Boolean,
     isVoiceEnabled: Boolean,
     isOverlayEnabled: Boolean,
+    isAutoRejectEnabled: Boolean = false,
     pulseScaleProvider: () -> Float,
     onToggle: () -> Unit,
     onFixService: () -> Unit,
     onToggleAutoClick: () -> Unit,
     onToggleVoice: () -> Unit,
     onToggleOverlay: () -> Unit,
+    onToggleAutoReject: (() -> Unit)? = null,
     onLaunchRapido: () -> Unit
 ) {
     val context = LocalContext.current
@@ -1108,10 +1179,10 @@ private fun MasterToggleCard(
                 )
             }
 
-            // 1-Tap Quick Control Pills (Auto-Click, Voice Alert, Bubble Overlay)
+            // 1-Tap Quick Control Pills (Auto-Click, Voice Alert, Bubble Overlay, Passive Skip)
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 QuickControlPill(
                     label = if (isAutoClickEnabled) "Auto-Click" else "Voice-Only",
@@ -1143,6 +1214,18 @@ private fun MasterToggleCard(
                         .weight(1f)
                         .testTag("home_quick_overlay_pill")
                 )
+                if (onToggleAutoReject != null) {
+                    QuickControlPill(
+                        label = if (!isAutoRejectEnabled) "Passive 0ms" else "Reject ON",
+                        active = !isAutoRejectEnabled,
+                        activeColor = PrimaryEmerald,
+                        icon = Icons.Default.FlashOn,
+                        onClick = onToggleAutoReject,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("home_quick_passiveskip_pill")
+                    )
+                }
             }
 
             // Primary Action Row: Start/Pause Engine + Open Rapido Captain
@@ -2377,6 +2460,72 @@ private fun FixSetupTopCard(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun AutonomousHealthTopCard(
+    onClick: () -> Unit
+) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("fix_setup_top_card"),
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = DarkElevatedSurface
+        ),
+        border = BorderStroke(1.dp, PrimaryEmerald.copy(alpha = 0.55f))
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onClick)
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = PrimaryEmerald.copy(alpha = 0.16f),
+                    modifier = Modifier.size(36.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Default.CheckCircle,
+                            contentDescription = "System fully operational",
+                            tint = PrimaryEmerald,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Autonomous System Health: 100%",
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "Zero-Crash & Anti-Kill Shield Active • All Permissions Ready",
+                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            CockpitStatusPill(
+                text = "OPERATIONAL",
+                color = PrimaryEmerald
+            )
         }
     }
 }

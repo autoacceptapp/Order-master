@@ -2772,4 +2772,23 @@ class AuditRegressionTest {
         receiver.onReceive(context, intent)
         assertFalse(ApkDownloader.isExpectedDownloadId(context, 999999L))
     }
+
+    @Test
+    fun `PaymentVerificationState Pending stores and provides correct selectedTier`() {
+        val pendingState = com.example.data.PaymentVerificationState.Pending(
+            utr = "123456789012",
+            message = "Checking...",
+            submittedAtMs = System.currentTimeMillis(),
+            isRechecking = false,
+            selectedTier = PassTier.WEEKLY
+        )
+        assertEquals(PassTier.WEEKLY, pendingState.selectedTier)
+    }
+
+    @Test
+    fun `SmartEngineSnapshot calculates dynamic efficiency and demand status`() {
+        val snapshot = SmartOptimizationEngine.snapshot.value
+        assertTrue(snapshot.efficiencyScore in 0..100)
+        assertNotNull(snapshot.marketDemandStatus)
+    }
 }

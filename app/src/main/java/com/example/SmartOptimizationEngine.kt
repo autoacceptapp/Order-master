@@ -63,7 +63,9 @@ data class SmartEngineSnapshot(
     val consecutiveActionClickFailures: Int = 0,
     val consecutiveGestureStalls: Int = 0,
     val activeRecommendation: SmartOptimizationTip? = null,
-    val learnedStatusSummary: String = "Auto-Adaptive • Monitoring device speed"
+    val learnedStatusSummary: String = "Auto-Adaptive • Monitoring device speed",
+    val efficiencyScore: Int = 100,
+    val marketDemandStatus: String = "Monitoring Market"
 )
 
 /**
@@ -354,6 +356,21 @@ object SmartOptimizationEngine {
 
         val recommendation = buildRecommendationLocked(settings, outcomeDenom, winRate)
 
+        val efficiency = when {
+            outcomeDenom == 0 -> 98
+            else -> {
+                var score = winRate
+                if (!settings.isAutoRejectEnabled) score += 10
+                if (learnedStrategy == ClickStrategyPreference.GESTURE_FIRST) score += 10
+                score.coerceIn(35, 100)
+            }
+        }
+        val demand = when {
+            totalEvaluated >= 15 -> "High Rush Density"
+            totalEvaluated >= 5 -> "Active Market Flow"
+            else -> "Market Scan Active"
+        }
+
         _snapshot.value = SmartEngineSnapshot(
             totalEvaluated = totalEvaluated,
             matchedCount = matchedCount,
@@ -370,7 +387,9 @@ object SmartOptimizationEngine {
             consecutiveActionClickFailures = consecutiveActionClickFailures,
             consecutiveGestureStalls = consecutiveGestureStalls,
             activeRecommendation = recommendation,
-            learnedStatusSummary = summary
+            learnedStatusSummary = summary,
+            efficiencyScore = efficiency,
+            marketDemandStatus = demand
         )
     }
 

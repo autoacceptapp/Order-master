@@ -1291,8 +1291,9 @@ open class RapidoAccessibilityService : AccessibilityService() {
                 releaseWakeLock()
             }
             val isImmediateTargetPopupTransition =
-                eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
-                eventPkg == targetPkg &&
+                (eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
+                 eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED) &&
+                (eventPkg == targetPkg || eventPkg.isEmpty()) &&
                 currentTime >= lastProcessTime
             if (isPendingExecution ||
                 currentTime < lastProcessTime ||
@@ -1436,8 +1437,10 @@ open class RapidoAccessibilityService : AccessibilityService() {
                 var attempts = 0
                 val maxAttempts = 24 // 8 x 40ms (320ms) + 16 x 75ms (1200ms) = 1520ms total
                 while (attempts < maxAttempts && !isPendingExecution && isServiceRunning) {
-                    val stepDelayMs = if (attempts < 8) 40L else 75L
-                    delay(stepDelayMs)
+                    if (attempts > 0) {
+                        val stepDelayMs = if (attempts < 8) 35L else 70L
+                        delay(stepDelayMs)
+                    }
                     attempts++
 
                     if (!AppSettings.isAutoAcceptEnabled(this@RapidoAccessibilityService) ||
@@ -1799,8 +1802,7 @@ open class RapidoAccessibilityService : AccessibilityService() {
                 isAutoClickSpeedUnlocked = isAutoClickSpeedUnlocked
             )
             val elapsedPreProcessMs = (SystemClock.elapsedRealtime() - detectionStartElapsedMs).coerceAtLeast(0L)
-            val minScheduleFloorMs = if (isProMode || isAutoClickSpeedUnlocked) 40L else 400L
-            val remainingDelayMs = (acceptDelayMs - elapsedPreProcessMs).coerceAtLeast(minScheduleFloorMs)
+            val remainingDelayMs = (acceptDelayMs - elapsedPreProcessMs).coerceAtLeast(0L)
 
             val clonedAcceptNode = bestOffer.acceptButton?.let {
                 try {
@@ -1829,8 +1831,23 @@ open class RapidoAccessibilityService : AccessibilityService() {
                 }
             }
             pendingAcceptRunnable = acceptRunnable
-            // Schedule Accept BEFORE logging / TTS binder calls so zero IPC latency delays the click timer
-            mainHandler.postDelayed(acceptRunnable, remainingDelayMs)
+            // If processing already elapsed the required delay, dispatch immediately without Looper queue delay!
+            if (remainingDelayMs <= 0L) {
+                serviceScope.launch {
+                    val nodeToUse = pendingRetainedAcceptNode
+                    pendingRetainedAcceptNode = null
+                    pendingAcceptRunnable = null
+                    executeCardAcceptClick(
+                        offer = bestOffer,
+                        evaluation = bestEvaluation,
+                        retainedAcceptNode = nodeToUse,
+                        isSingleOffer = isSingleOfferContext,
+                        runnerUpOffers = runnerUpOffers
+                    )
+                }
+            } else {
+                mainHandler.postDelayed(acceptRunnable, remainingDelayMs)
+            }
 
             val speedLabel = if (isProMode || isAutoClickSpeedUnlocked) {
                 "Boost (${acceptDelayMs}ms)"
@@ -2429,7 +2446,7 @@ open class RapidoAccessibilityService : AccessibilityService() {
 
                 var skipDuplicateGesture = false
                 if (clicked && clickable != null && !hasAuthoritativeViewId && candidateWindows.isNotEmpty()) {
-                    delay(35L)
+                    delay(10L)
                     val postComposeRoots = getAllRootWindows()
                     try {
                         skipDuplicateGesture = shouldSkipCoordinateFallbackAfterComposeClick(
@@ -2658,7 +2675,7 @@ open class RapidoAccessibilityService : AccessibilityService() {
                 isOverlayTarget = isOverlayTarget || candidateWindows.any { isApplicationOverlayWindow(it) }
                 hasVisibleTargetWindow = candidateWindows.any { (it.packageName?.toString() ?: "") == targetPkg }
 
-                if (isSingleOffer && retainedAcceptNode != null) {
+                if (retainedAcceptNode != null) {
                     val refreshedOk = try {
                         retainedAcceptNode.refresh()
                     } catch (_: Exception) {
@@ -2667,10 +2684,9 @@ open class RapidoAccessibilityService : AccessibilityService() {
                     if (refreshedOk && retainedAcceptNode.isEnabled) {
                         val refreshedBounds = Rect()
                         retainedAcceptNode.getBoundsInScreen(refreshedBounds)
-                        val totalAccepts = candidateWindows.sumOf {
-                            RideOfferParser.countAcceptNodesInSubtree(it, maxCount = 2, screenWidthPx = screenWidthPx)
-                        }
-                        if (!refreshedBounds.isEmpty && totalAccepts <= 1) {
+                        val isWithinCard = liveCardBounds.isEmpty ||
+                            (refreshedBounds.centerY() in (liveCardBounds.top - 10)..(liveCardBounds.bottom + 10))
+                        if (!refreshedBounds.isEmpty && isWithinCard) {
                             clicked = tryAcceptUsingTargetNode(
                                 targetNode = retainedAcceptNode,
                                 liveCardBounds = liveCardBounds,

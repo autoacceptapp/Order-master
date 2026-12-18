@@ -102,6 +102,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -1084,11 +1085,13 @@ private fun PendingVerificationBanner(
     }
 
     LaunchedEffect(pendingState.utr, pendingState.submittedAtMs) {
-        while (true) {
+        while (isActive) {
             elapsedSeconds = ((System.currentTimeMillis() - pendingState.submittedAtMs) / 1000L).coerceAtLeast(0L)
-            if (elapsedSeconds >= 120L && !didNotifyTimeout) {
-                didNotifyTimeout = true
-                onTimeoutReached()
+            if (elapsedSeconds >= 120L) {
+                if (!didNotifyTimeout) {
+                    didNotifyTimeout = true
+                    onTimeoutReached()
+                }
                 break
             }
             delay(1000L)
