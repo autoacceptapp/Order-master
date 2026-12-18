@@ -2403,9 +2403,10 @@ open class RapidoAccessibilityService : AccessibilityService() {
             } else null
 
         try {
+            val isPro = PassManager.isAccessGranted(this) || LicenseManager.hasAnyAutoAcceptCapability()
             val hasAuthoritativeViewId = clickable != null && !clickable.viewIdResourceName.isNullOrBlank()
-            val adaptiveGesturePreferred = AppSettings.isAdaptiveClickEnabled(this) &&
-                SmartOptimizationEngine.shouldPreferDirectGesture(isAdaptiveEnabled = true)
+            val adaptiveGesturePreferred = isPro || (AppSettings.isAdaptiveClickEnabled(this) &&
+                SmartOptimizationEngine.shouldPreferDirectGesture(isAdaptiveEnabled = true))
 
             if (clickable != null && !(hasAuthoritativeViewId && adaptiveGesturePreferred)) {
                 lastClickAttemptStrategy = if (hasAuthoritativeViewId) {
@@ -2419,7 +2420,7 @@ open class RapidoAccessibilityService : AccessibilityService() {
                     "executeCardAcceptClick: fresh in-bounds ACTION_CLICK success=$clicked (hasAuthoritativeViewId=$hasAuthoritativeViewId)"
                 )
             } else if (clickable != null && hasAuthoritativeViewId && adaptiveGesturePreferred) {
-                Log.i(TAG, "SmartOptimizationEngine: Direct fast gesture learned on this device, bypassing slow ACTION_CLICK")
+                Log.i(TAG, "SmartOptimizationEngine: Direct fast gesture learned/preferred on this device, bypassing slow ACTION_CLICK")
             } else {
                 Log.i(TAG, "executeCardAcceptClick: no clickable button widget found within button size constraints")
             }
@@ -2445,7 +2446,7 @@ open class RapidoAccessibilityService : AccessibilityService() {
                 }
 
                 var skipDuplicateGesture = false
-                if (clicked && clickable != null && !hasAuthoritativeViewId && candidateWindows.isNotEmpty()) {
+                if (clicked && clickable != null && !hasAuthoritativeViewId && candidateWindows.isNotEmpty() && !isPro) {
                     delay(10L)
                     val postComposeRoots = getAllRootWindows()
                     try {
@@ -2468,7 +2469,7 @@ open class RapidoAccessibilityService : AccessibilityService() {
                         )
                     ) {
                         bringTargetAppToForeground()
-                        delay(100L)
+                        delay(if (isPro) 40L else 100L)
                     }
                     val gestureNode = clickable ?: safeChildAccept ?: targetNode
                     lastClickAttemptStrategy = ClickAttemptStrategy.COMPOSE_GESTURE
@@ -2493,7 +2494,8 @@ open class RapidoAccessibilityService : AccessibilityService() {
                     FloatingOverlayService.setTemporarilyUntouchable(false)
                 }
             } else if (clicked) {
-                delay(450L)
+                val verificationDelay = if (isPro) 60L else 450L
+                delay(verificationDelay)
                 val postClickWindows = getAllRootWindows()
                 var stillPresent = false
                 try {
@@ -2812,7 +2814,9 @@ open class RapidoAccessibilityService : AccessibilityService() {
                                 clicked = gestureDispatched || clicked
                             }
                         } else if (clicked) {
-                            delay(450L)
+                            val isPro = PassManager.isAccessGranted(this) || LicenseManager.hasAnyAutoAcceptCapability()
+                            val verificationDelay = if (isPro) 60L else 450L
+                            delay(verificationDelay)
                             val postClickWindows = getAllRootWindows()
                             var stillPresent = false
                             try {
@@ -3760,8 +3764,8 @@ open class RapidoAccessibilityService : AccessibilityService() {
                 FloatingOverlayService.setTemporarilyUntouchable(true)
             }
         }
-        if (isOverlayActive) {
-            delay(if (overlapsOverlay) 65L else 20L)
+        if (isOverlayActive && overlapsOverlay) {
+            delay(35L)
         }
 
         return try {

@@ -86,6 +86,10 @@ class OrderMasterViewModel(application: Application) : AndroidViewModel(applicat
         .map { list -> list.count { it.isAccepted } }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
 
+    val acceptedEarningsInr: StateFlow<Int> = repository.allOrders
+        .map { list -> list.filter { it.isAccepted }.sumOf { it.fare.toInt() } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
+
     init {
         AppSettings.init(application)
         TTSManager.init(application)

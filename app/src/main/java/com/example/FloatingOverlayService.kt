@@ -365,6 +365,9 @@ class FloatingOverlayService : Service() {
     var isViewAttached = false
         internal set
     internal var voiceAutoEnabledByOverlay = false
+    private var lastVisualBgColor: Int? = null
+    private var lastVisualStrokeColor: Int? = null
+    private var lastVisualModeText: String? = null
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     internal val mainHandler = Handler(Looper.getMainLooper())
 
@@ -733,6 +736,8 @@ class FloatingOverlayService : Service() {
         var activePointerId = MotionEvent.INVALID_POINTER_ID
 
         var longPressRunnable: Runnable? = null
+        var cachedDragBounds: OverlayDragBounds? = null
+        var lastLayoutUpdateMs = 0L
 
         root.setOnTouchListener { view, event ->
             val params = windowLayoutParams ?: return@setOnTouchListener false
@@ -756,6 +761,8 @@ class FloatingOverlayService : Service() {
                     initialTouchY = event.rawY
                     isDragging = false
                     downTimeElapsedMs = SystemClock.elapsedRealtime()
+                    cachedDragBounds = getUsableOverlayBoundsPx(buttonSizePx)
+                    lastLayoutUpdateMs = 0L
 
                     // Visual touch down feedback
                     card.animate().scaleX(0.92f).scaleY(0.92f).setDuration(100).start()
@@ -802,16 +809,21 @@ class FloatingOverlayService : Service() {
                     }
 
                     if (isDragging) {
-                        val dragBounds = getUsableOverlayBoundsPx(buttonSizePx)
+                        val dragBounds = cachedDragBounds ?: getUsableOverlayBoundsPx(buttonSizePx).also { cachedDragBounds = it }
 
                         val newX = (initialX + dx).coerceIn(dragBounds.minX, dragBounds.maxX)
                         val newY = (initialY + dy).coerceIn(dragBounds.minY, dragBounds.maxY)
 
-                        // Avoid redundant WindowManager updates if coordinates haven't changed
+                        // Avoid redundant WindowManager updates if coordinates haven't changed,
+                        // and throttle layout updates to ~60-90fps (16ms) to eliminate Binder/IPC freeze & jank!
                         if (params.x != newX || params.y != newY) {
                             params.x = newX
                             params.y = newY
-                            safeUpdateViewLayout(overlayRoot, params)
+                            val now = SystemClock.elapsedRealtime()
+                            if (now - lastLayoutUpdateMs >= 16L) {
+                                lastLayoutUpdateMs = now
+                                safeUpdateViewLayout(overlayRoot, params)
+                            }
                         }
                     }
                     true
@@ -834,7 +846,7 @@ class FloatingOverlayService : Service() {
                         toggleMode()
                     } else if (wasDragging) {
                         // Gently snap to nearest edge to keep center of Rapido order cards clear
-                        val dragBounds = getUsableOverlayBoundsPx(buttonSizePx)
+                        val dragBounds = cachedDragBounds ?: getUsableOverlayBoundsPx(buttonSizePx)
                         val snappedX = computeSnappedEdgeX(
                             currentX = params.x,
                             bounds = dragBounds,
@@ -849,6 +861,7 @@ class FloatingOverlayService : Service() {
                         persistOverlayPosition(params.x, params.y, dragBounds)
                         updateSystemGestureExclusion(view)
                     }
+                    cachedDragBounds = null
                     true
                 }
 
@@ -859,6 +872,7 @@ class FloatingOverlayService : Service() {
                     card.animate().scaleX(1.0f).scaleY(1.0f).setDuration(150).start()
                     isDragging = false
                     activePointerId = MotionEvent.INVALID_POINTER_ID
+                    cachedDragBounds = null
                     true
                 }
 
@@ -958,22 +972,31 @@ class FloatingOverlayService : Service() {
             !LicenseManager.isFeatureLockedByAdmin(FeatureIds.TTS_VOICE)
         val isVoiceActive = isVoiceUnlocked && AppSettings.isVoiceAnnouncerEnabled(this)
 
-        val bgColor = if (effectiveAutoClick) COLOR_FULL_AUTO_BG else COLOR_VOICE_ONLY_BG
-        val strokeColor = if (effectiveAutoClick) COLOR_FULL_AUTO_BORDER else COLOR_VOICE_ONLY_BORDER
-
-        val bgDrawable = GradientDrawable().apply {
-            shape = GradientDrawable.OVAL
-            setColor(bgColor)
-            setStroke(dpToPx(2f), strokeColor)
-        }
-
-        overlayCard?.background = bgDrawable
-        tvMode?.text = when {
+        val modeText = when {
             !isLicensed -> "LOCK"
             effectiveAutoClick -> "AUTO"
             isVoiceActive -> "VOICE"
             isVoiceUnlocked -> "PAUSED"
             else -> "LOCK"
+        }
+
+        val bgColor = if (effectiveAutoClick) COLOR_FULL_AUTO_BG else COLOR_VOICE_ONLY_BG
+        val strokeColor = if (effectiveAutoClick) COLOR_FULL_AUTO_BORDER else COLOR_VOICE_ONLY_BORDER
+
+        if (bgColor != lastVisualBgColor || strokeColor != lastVisualStrokeColor || overlayCard?.background == null) {
+            lastVisualBgColor = bgColor
+            lastVisualStrokeColor = strokeColor
+            val bgDrawable = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(bgColor)
+                setStroke(dpToPx(2f), strokeColor)
+            }
+            overlayCard?.background = bgDrawable
+        }
+
+        if (modeText != lastVisualModeText) {
+            lastVisualModeText = modeText
+            tvMode?.text = modeText
         }
     }
 

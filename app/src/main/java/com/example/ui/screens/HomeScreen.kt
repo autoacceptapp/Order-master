@@ -164,9 +164,7 @@ fun HomeScreen(
     val context = LocalContext.current
     var showTutorialDialog by remember { mutableStateOf(false) }
     val settingsState by viewModel.settingsState.collectAsState()
-    val logs by viewModel.liveLogs.collectAsState()
-    val ttsStatus by viewModel.ttsStatus.collectAsState()
-    val orderHistory by viewModel.orderHistory.collectAsState()
+    val acceptedEarningsInr by viewModel.acceptedEarningsInr.collectAsState()
     val totalOrdersCount by viewModel.totalOrdersCount.collectAsState()
     val acceptedOrdersCount by viewModel.acceptedOrdersCount.collectAsState()
     val smartSnapshot by viewModel.smartEngineSnapshot.collectAsState()
@@ -309,9 +307,6 @@ fun HomeScreen(
             !LicenseManager.isFeatureLockedByAdmin(FeatureIds.FLOATING_OVERLAY)
     }
 
-    val acceptedEarningsInr = remember(orderHistory) {
-        orderHistory.filter { it.isAccepted }.sumOf { it.fare.toInt() }
-    }
     val rejectedOrdersCount = remember(totalOrdersCount, acceptedOrdersCount) {
         (totalOrdersCount - acceptedOrdersCount).coerceAtLeast(0)
     }
@@ -694,8 +689,7 @@ fun HomeScreen(
         CockpitSectionHeader(title = "LIVE MONITOR")
 
         LiveFeedSection(
-            logs = logs,
-            ttsStatus = ttsStatus,
+            viewModel = viewModel,
             isAutomationActive = isAutomationActive,
             pulseScaleProvider = pulseScaleProvider,
             onClearLogs = { viewModel.clearLiveFeed() },
@@ -1660,14 +1654,15 @@ private fun GuidedStepChip(
  */
 @Composable
 private fun LiveFeedSection(
-    logs: List<ActivityLogEntry>,
-    ttsStatus: String,
+    viewModel: OrderMasterViewModel,
     isAutomationActive: Boolean,
     pulseScaleProvider: () -> Float,
     onClearLogs: () -> Unit,
     onSimulateOffer: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val logs by viewModel.liveLogs.collectAsState()
+    val ttsStatus by viewModel.ttsStatus.collectAsState()
     Card(
         modifier = modifier
             .fillMaxWidth()

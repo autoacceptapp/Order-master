@@ -229,7 +229,7 @@ object AppSettings {
     const val DEFAULT_MAX_FARE_ENABLED = false
     const val DEFAULT_MAX_PICKUP_DIST_ENABLED = false
     const val DEFAULT_MAX_DROP_DIST_ENABLED = false
-    const val DEFAULT_CLICK_DELAY_MS = 500L
+    const val DEFAULT_CLICK_DELAY_MS = 300L
     const val DEFAULT_MIN_PER_KM_RATE_ENABLED = false
     const val DEFAULT_MIN_PER_KM_RATE = 10.0f
     const val DEFAULT_DESTINATION_BLACKLIST_ENABLED = false
