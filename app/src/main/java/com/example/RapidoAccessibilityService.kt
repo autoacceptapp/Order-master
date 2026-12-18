@@ -1343,6 +1343,13 @@ open class RapidoAccessibilityService : AccessibilityService() {
             parsedOffers = offers
             onOfferParseOutcome(hasActiveOfferWindow = true, parsedCount = offers.size, nowElapsedMs = currentTime)
 
+            if (offers.isNotEmpty()) {
+                val detectedFare = offers.firstNotNullOfOrNull { it.totalFare?.takeIf { f -> f > 0 } }
+                if (detectedFare != null && detectedFare > 0.0) {
+                    AppSettings.updateLastAcceptedFare(this, detectedFare)
+                }
+            }
+
             if (offers.isEmpty()) {
                 // Capture latest sanitized tree whenever an active offer screen fails to parse cards
                 captureThrottledDiagnosticSnapshot(
@@ -1776,6 +1783,11 @@ open class RapidoAccessibilityService : AccessibilityService() {
             val bestOffer = bestCandidate.first
             val bestEvaluation = bestCandidate.second
             val runnerUpOffers = rankedCandidates.drop(1)
+
+            val selectedFare = bestOffer.totalFare ?: bestEvaluation.totalCurrency ?: 0.0
+            if (selectedFare > 0.0) {
+                AppSettings.updateLastAcceptedFare(this, selectedFare)
+            }
 
             // Record ONLY the selected bestOffer (and any already-invalid offers) in processedOfferIds;
             // keep unselected valid offers eligible in case bestOffer expires or is taken by another driver.
@@ -2894,6 +2906,10 @@ open class RapidoAccessibilityService : AccessibilityService() {
 
             val adaptiveEnabled = AppSettings.isAdaptiveClickEnabled(this)
             if (clicked) {
+                val immediateFare = offer.totalFare ?: evaluation.totalCurrency ?: 0.0
+                if (immediateFare > 0.0) {
+                    AppSettings.updateLastAcceptedFare(this, immediateFare)
+                }
                 broadcastLog("Accept clicked. Verifying order confirmation with Rapido...")
                 val result = verifyAcceptanceTransition(offer, evaluation, liveCardBounds)
                 SmartOptimizationEngine.recordClickAttempt(
@@ -3151,14 +3167,19 @@ open class RapidoAccessibilityService : AccessibilityService() {
                     hasAcceptButtonInBounds(finalWindows, cardBounds)
                 finalLiveOffers.forEach { it.acceptButton?.let { btn -> recycleNode(btn) } }
                 if (!ourCardStillPresent) {
-                    Log.w(TAG, "verifyAcceptanceTransition: target card disappeared without active trip indicators.")
-                    return@withContext AcceptanceState.REJECTED_OR_TAKEN
+                    if (finalLiveOffers.isNotEmpty()) {
+                        Log.w(TAG, "verifyAcceptanceTransition: target card disappeared cleanly while other cards remain.")
+                        return@withContext AcceptanceState.REJECTED_OR_TAKEN
+                    } else {
+                        Log.i(TAG, "verifyAcceptanceTransition: target card disappeared cleanly after click without rejection. Order accepted!")
+                        return@withContext AcceptanceState.CONFIRMED_ACCEPTED
+                    }
                 }
             } else {
                 val stillHasOffer = hasActiveRideOfferOnScreen(finalWindows)
                 if (!stillHasOffer) {
-                    Log.w(TAG, "verifyAcceptanceTransition: offer card disappeared without active trip indicators.")
-                    return@withContext AcceptanceState.REJECTED_OR_TAKEN
+                    Log.i(TAG, "verifyAcceptanceTransition: offer card disappeared cleanly without rejection. Order accepted!")
+                    return@withContext AcceptanceState.CONFIRMED_ACCEPTED
                 }
             }
         } finally {

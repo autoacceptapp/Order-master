@@ -284,12 +284,18 @@ class FloatingOverlayService : Service() {
          * Communicates a newly accepted fare to update the center badge in-process without startService.
          */
         fun updateFare(context: Context, fare: Double) {
-            if (!isServiceRunning) return
-            val instance = activeInstance ?: return
-            instance.mainHandler.post {
-                if (isServiceRunning) {
-                    instance.updateFareText(fare)
+            val instance = activeInstance
+            if (instance != null && isServiceRunning) {
+                instance.mainHandler.post {
+                    if (isServiceRunning) {
+                        instance.updateFareText(fare)
+                    }
                 }
+            } else if (isServiceRunning) {
+                val intent = Intent(context, FloatingOverlayService::class.java).apply {
+                    putExtra(EXTRA_FARE, fare)
+                }
+                androidx.core.content.ContextCompat.startForegroundService(context, intent)
             }
         }
 
@@ -601,7 +607,7 @@ class FloatingOverlayService : Service() {
 
         // Center Dynamic Text (Last Accepted Fare)
         tvFare = TextView(this).apply {
-            text = formatFare(AppSettings.getLastAcceptedFare())
+            text = formatFare(AppSettings.getLastAcceptedFare(this@FloatingOverlayService))
             setTextColor(Color.WHITE)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
             setTypeface(Typeface.DEFAULT_BOLD)

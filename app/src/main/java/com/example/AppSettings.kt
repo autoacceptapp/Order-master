@@ -1873,11 +1873,34 @@ object AppSettings {
     }
 
     // --- Last Accepted Fare Communication ---
-    fun getLastAcceptedFare(): Double? = _lastAcceptedFareFlow.value
+    const val KEY_LAST_ACCEPTED_FARE = "key_last_accepted_fare"
+
+    fun getLastAcceptedFare(context: Context? = null): Double? {
+        val inMemory = _lastAcceptedFareFlow.value
+        if (inMemory != null && inMemory > 0) return inMemory
+        if (context != null) {
+            val saved = runCatching {
+                context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    .getFloat(KEY_LAST_ACCEPTED_FARE, -1f)
+            }.getOrDefault(-1f)
+            if (saved > 0) {
+                _lastAcceptedFareFlow.value = saved.toDouble()
+                return saved.toDouble()
+            }
+        }
+        return inMemory
+    }
 
     fun updateLastAcceptedFare(context: Context, fare: Double) {
+        if (fare <= 0.0) return
         _lastAcceptedFareFlow.value = fare
         _settingsState.update { it.copy(lastAcceptedFare = fare) }
+        runCatching {
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putFloat(KEY_LAST_ACCEPTED_FARE, fare.toFloat())
+                .apply()
+        }
         FloatingOverlayService.updateFare(context, fare)
     }
 
