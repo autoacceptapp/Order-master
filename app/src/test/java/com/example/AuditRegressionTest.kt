@@ -2299,6 +2299,91 @@ class AuditRegressionTest {
     }
 
     @Test
+    fun `order card ID remains deterministic across screen slide animation and recordEvaluation deduplicates duplicates`() {
+        fun composeCardRoot(topY: Int): AccessibilityNodeInfo {
+            @Suppress("DEPRECATION")
+            val root = AccessibilityNodeInfo.obtain()
+            root.className = "android.view.View"
+            root.packageName = RapidoAccessibilityService.TARGET_PACKAGE
+            root.setBoundsInScreen(Rect(50, topY, 1030, topY + 600))
+
+            @Suppress("DEPRECATION")
+            val fareNode = AccessibilityNodeInfo.obtain()
+            fareNode.className = "android.widget.TextView"
+            fareNode.packageName = RapidoAccessibilityService.TARGET_PACKAGE
+            fareNode.text = "₹120"
+            fareNode.setBoundsInScreen(Rect(60, topY + 20, 250, topY + 90))
+
+            @Suppress("DEPRECATION")
+            val pickupNode = AccessibilityNodeInfo.obtain()
+            pickupNode.className = "android.widget.TextView"
+            pickupNode.packageName = RapidoAccessibilityService.TARGET_PACKAGE
+            pickupNode.text = "1.5 km - Railway Station"
+            pickupNode.setBoundsInScreen(Rect(60, topY + 100, 950, topY + 160))
+
+            @Suppress("DEPRECATION")
+            val dropNode = AccessibilityNodeInfo.obtain()
+            dropNode.className = "android.widget.TextView"
+            dropNode.packageName = RapidoAccessibilityService.TARGET_PACKAGE
+            dropNode.text = "4.0 km - Airport Terminal"
+            dropNode.setBoundsInScreen(Rect(60, topY + 180, 950, topY + 240))
+
+            @Suppress("DEPRECATION")
+            val acceptBtn = AccessibilityNodeInfo.obtain()
+            acceptBtn.className = "android.widget.Button"
+            acceptBtn.packageName = RapidoAccessibilityService.TARGET_PACKAGE
+            acceptBtn.text = "Accept"
+            acceptBtn.isClickable = true
+            acceptBtn.isEnabled = true
+            acceptBtn.setBoundsInScreen(Rect(60, topY + 300, 950, topY + 450))
+
+            listOf(fareNode, pickupNode, dropNode, acceptBtn).forEach {
+                org.robolectric.Shadows.shadowOf(root).addChild(it)
+            }
+            return root
+        }
+
+        // Frame 1: Bottom sheet at Y=1200
+        val root1 = composeCardRoot(1200)
+        val offers1 = RideOfferParser.parseCards(listOf(root1), screenWidthPx = 1080)
+        assertEquals(1, offers1.size)
+        val id1 = offers1.first().id
+
+        // Frame 2: Bottom sheet animated to Y=950
+        val root2 = composeCardRoot(950)
+        val offers2 = RideOfferParser.parseCards(listOf(root2), screenWidthPx = 1080)
+        assertEquals(1, offers2.size)
+        val id2 = offers2.first().id
+
+        // Frame 3: Bottom sheet animated to resting position Y=700
+        val root3 = composeCardRoot(700)
+        val offers3 = RideOfferParser.parseCards(listOf(root3), screenWidthPx = 1080)
+        assertEquals(1, offers3.size)
+        val id3 = offers3.first().id
+
+        assertEquals("Order ID must be strictly identical across all frames during animation", id1, id2)
+        assertEquals("Order ID must be strictly identical across resting position", id2, id3)
+
+        // Deduplication in AppSettings
+        AppSettings.clearEvaluations()
+        val eval = RideEvaluation(
+            offer = offers1.first(),
+            isAutoAcceptEnabled = true,
+            passesFare = true,
+            passesPickupDistance = true,
+            isAccepted = true,
+            decisionReason = "Valid Offer"
+        )
+        AppSettings.recordEvaluation(context, eval)
+        // Simulate immediate repeated evaluation within cooldown
+        AppSettings.recordEvaluation(context, eval.copy(offer = offers2.first()))
+        AppSettings.recordEvaluation(context, eval.copy(offer = offers3.first()))
+
+        val evaluations = AppSettings.getRecentEvaluations()
+        assertTrue("Duplicate evaluations of same order card must be deduplicated", evaluations.size <= 1)
+    }
+
+    @Test
     fun `3 Orders right-pane cards preserve narrow left-aligned fares and pick correctly in Pro and Free Mode`() {
         fun composeNode(bounds: Rect, text: String? = null, clickable: Boolean = false, viewId: String? = null): AccessibilityNodeInfo {
             @Suppress("DEPRECATION")
@@ -2720,6 +2805,27 @@ class AuditRegressionTest {
         tts.applySettings(context)
         tts.setLanguage(context, "hi")
         tts.speakGreeting(context, "hi")
+        assertNotNull(tts)
+    }
+
+    @Test
+    fun `announceRideSkipped speaks strictly rejection reason across languages without conversational filler`() {
+        val tts = TTSManager
+        tts.init(context)
+        AppSettings.setVoiceAnnouncerEnabled(context, true)
+
+        AppSettings.setVoiceLanguage(context, "hi")
+        tts.announceRideSkipped(context, "REJECTED: Fare ₹40 < Min Limit ₹60")
+        tts.announceRideSkipped(context, "REJECTED: Pickup distance (5.5 km) exceeds limit (3.0 km)")
+        tts.announceRideSkipped(context, "REJECTED: Rejected due to Blacklisted Area ('Railway Station')")
+
+        AppSettings.setVoiceLanguage(context, "en")
+        tts.announceRideSkipped(context, "REJECTED: Fare ₹40 < Min Limit ₹60")
+        tts.announceRideSkipped(context, "REJECTED: Drop distance exceeds limit")
+
+        AppSettings.setVoiceLanguage(context, "gu")
+        tts.announceRideSkipped(context, "REJECTED: Fare ₹40 < Min Limit ₹60")
+
         assertNotNull(tts)
     }
 

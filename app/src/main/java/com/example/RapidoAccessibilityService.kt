@@ -1903,9 +1903,14 @@ open class RapidoAccessibilityService : AccessibilityService() {
 
             if (isTtsVoiceUnlocked) {
                 val firstInvalid = evaluatedOffers.first()
-                val spoke = announceNewRide(firstInvalid.first, queueMode = TextToSpeech.QUEUE_ADD)
-                if (spoke) {
-                    announceRideSkipped(firstInvalid.second.decisionReason, queueMode = TextToSpeech.QUEUE_ADD)
+                if (isProMode || hasAnyActiveFilterEnabled) {
+                    // Pro Mode / Custom Filters: Speak ONLY the exact rejection reason and ignore all else
+                    announceRideSkipped(firstInvalid.second.decisionReason, queueMode = TextToSpeech.QUEUE_FLUSH)
+                } else {
+                    val spoke = announceNewRide(firstInvalid.first, queueMode = TextToSpeech.QUEUE_ADD)
+                    if (spoke) {
+                        announceRideSkipped(firstInvalid.second.decisionReason, queueMode = TextToSpeech.QUEUE_ADD)
+                    }
                 }
             }
 

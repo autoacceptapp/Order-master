@@ -234,9 +234,7 @@ object RideOfferParser {
                 try {
                     val offer = parseCardContainer(container, effectiveWidth)
                     if (offer != null) {
-                        val pickupKey = String.format(Locale.US, "%.1f", offer.pickupDistanceKm ?: 0.0)
-                        val dropKey = String.format(Locale.US, "%.1f", offer.dropDistanceKm ?: 0.0)
-                        val deduplicationKey = "${offer.totalFare?.toInt()}_${pickupKey}_${dropKey}_${offer.bounds.top}_${offer.bounds.left}"
+                        val deduplicationKey = offer.id
                         if (!seenCardKeys.contains(deduplicationKey)) {
                             seenCardKeys.add(deduplicationKey)
                             parsedOffers.add(offer)
@@ -1087,7 +1085,11 @@ object RideOfferParser {
             dropLocation = dropLocationText
         )
 
-        val uniqueCardId = "card_${totalFare.toInt()}_${String.format(Locale.US, "%.1f", pickupDistance ?: 0.0)}_${cardBounds.top}_${cardBounds.left}"
+        val pickupClean = pickupLocationText.trim().replace(Regex("[^a-zA-Z0-9]"), "").lowercase(Locale.ROOT).take(12)
+        val dropClean = dropLocationText.trim().replace(Regex("[^a-zA-Z0-9]"), "").lowercase(Locale.ROOT).take(12)
+        val pickupDistStr = String.format(Locale.US, "%.1f", pickupDistance ?: 0.0)
+        val dropDistStr = String.format(Locale.US, "%.1f", dropDistance ?: 0.0)
+        val uniqueCardId = "card_${totalFare.toInt()}_${pickupDistStr}_${dropDistStr}_${pickupClean}_${dropClean}"
 
         return ParsedRideOffer(
             rawText = allNodeTexts.joinToString(" • "),

@@ -416,6 +416,9 @@ object AppSettings {
     @Volatile
     private var isBatchApplyingPreset = false
 
+    @VisibleForTesting
+    internal val recentlyRecordedOrderSignatures = LinkedHashMap<String, Long>()
+
     private val _recentEvaluationsFlow = MutableStateFlow<List<RideEvaluation>>(emptyList())
     val recentEvaluationsFlow: StateFlow<List<RideEvaluation>> = _recentEvaluationsFlow.asStateFlow()
 
@@ -1892,7 +1895,7 @@ object AppSettings {
     }
 
     fun updateLastAcceptedFare(context: Context, fare: Double) {
-        if (fare <= 0.0) return
+        if (fare <= 0.0 || _lastAcceptedFareFlow.value == fare) return
         _lastAcceptedFareFlow.value = fare
         _settingsState.update { it.copy(lastAcceptedFare = fare) }
         runCatching {
@@ -2441,8 +2444,34 @@ object AppSettings {
     /**
      * Records an evaluated order into volatile in-memory session data and persists
      * structured order history entries for the Order History screen.
+     * Guaranteed to deduplicate rapid events for the same order within an 8-second window.
      */
     fun recordEvaluation(context: Context, evaluation: RideEvaluation) {
+        val offer = evaluation.offer
+        val sig = if (offer.id.isNotBlank()) {
+            offer.id
+        } else {
+            val target = offer.targetOffer
+            val fare = target?.fare ?: offer.totalFare ?: offer.baseFare ?: 0.0
+            val pickupDist = target?.pickupDistance?.takeIf { it > 0.0 } ?: offer.pickupDistanceKm ?: 0.0
+            val dropDist = target?.dropDistance?.takeIf { it > 0.0 } ?: offer.dropDistanceKm ?: 0.0
+            val pickupLoc = target?.pickupLocation?.ifBlank { offer.pickupLocation } ?: offer.pickupLocation
+            val dropLoc = target?.dropLocation?.ifBlank { offer.dropLocation } ?: offer.dropLocation
+            "${fare.toInt()}_${String.format(Locale.US, "%.1f", pickupDist)}_${String.format(Locale.US, "%.1f", dropDist)}_${pickupLoc.trim().lowercase(Locale.ROOT)}_${dropLoc.trim().lowercase(Locale.ROOT)}"
+        }
+
+        val now = SystemClock.elapsedRealtime()
+        synchronized(recentlyRecordedOrderSignatures) {
+            val lastRecorded = recentlyRecordedOrderSignatures[sig]
+            if (lastRecorded != null && (now - lastRecorded < 8_000L)) {
+                return
+            }
+            recentlyRecordedOrderSignatures[sig] = now
+            if (recentlyRecordedOrderSignatures.size > 50) {
+                recentlyRecordedOrderSignatures.remove(recentlyRecordedOrderSignatures.keys.first())
+            }
+        }
+
         runCatching { SmartOptimizationEngine.recordEvaluationOutcome(context, evaluation) }
         appScope.launch {
             evaluationMutex.withLock {
@@ -2460,7 +2489,6 @@ object AppSettings {
                 _recentEvaluationsFlow.value = current
 
                 try {
-                    val offer = evaluation.offer
                     val target = offer.targetOffer
                     val pickupLoc = target?.pickupLocation?.ifBlank { offer.pickupLocation } ?: offer.pickupLocation
                     val dropLoc = target?.dropLocation?.ifBlank { offer.dropLocation } ?: offer.dropLocation
@@ -2487,6 +2515,9 @@ object AppSettings {
 
     fun clearEvaluations() {
         _recentEvaluationsFlow.value = emptyList()
+        synchronized(recentlyRecordedOrderSignatures) {
+            recentlyRecordedOrderSignatures.clear()
+        }
     }
 
     /**

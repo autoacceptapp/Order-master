@@ -519,32 +519,104 @@ object TTSManager {
         val lang = AppSettings.getVoiceLanguage(context).lowercase(Locale.ROOT)
 
         val message = when (lang) {
-            "hinglish" -> when {
-                reason.contains("< Min Limit", ignoreCase = true) || reason.contains("below minimum", ignoreCase = true) -> "Ride skip hui: kiraya kam hai."
-                reason.contains("> Max Limit", ignoreCase = true) || reason.contains("exceeds maximum", ignoreCase = true) -> "Ride skip hui: kiraya zyada hai."
-                reason.contains("Pickup distance", ignoreCase = true) || reason.contains("exceeds set maximum limit", ignoreCase = true) -> "Ride skip hui: pickup door hai."
-                else -> "Ride skip hui."
-            }
             "hi" -> when {
-                reason.contains("< Min Limit", ignoreCase = true) || reason.contains("below minimum", ignoreCase = true) -> "राइड छोड़ दिया गया: किराया न्यूनतम से कम है।"
-                reason.contains("> Max Limit", ignoreCase = true) || reason.contains("exceeds maximum", ignoreCase = true) -> "राइड छोड़ दिया गया: किराया अधिकतम सीमा से अधिक है।"
-                reason.contains("Pickup distance", ignoreCase = true) || reason.contains("exceeds set maximum limit", ignoreCase = true) -> "राइड छोड़ दिया गया: पिकअप दूरी सीमा से अधिक है।"
-                else -> "राइड छोड़ दिया गया।"
+                reason.contains("< Min Limit", ignoreCase = true) || reason.contains("below minimum", ignoreCase = true) || reason.contains("min fare", ignoreCase = true) -> "किराया कम है।"
+                reason.contains("> Max Limit", ignoreCase = true) || reason.contains("exceeds maximum", ignoreCase = true) || reason.contains("max fare", ignoreCase = true) -> "किराया ज्यादा है।"
+                reason.contains("Pickup distance", ignoreCase = true) || reason.contains("pickup", ignoreCase = true) -> "पिकअप दूर है।"
+                reason.contains("Drop distance", ignoreCase = true) || reason.contains("drop", ignoreCase = true) -> "ड्रॉप दूर है।"
+                reason.contains("Per-Km rate", ignoreCase = true) || reason.contains("/km", ignoreCase = true) -> "रेट कम है।"
+                reason.contains("Blacklist", ignoreCase = true) || reason.contains("Blocked", ignoreCase = true) -> "एरिया ब्लॉक है।"
+                else -> "शर्तें पूरी नहीं हुईं।"
             }
             "gu" -> when {
-                reason.contains("< Min Limit", ignoreCase = true) || reason.contains("below minimum", ignoreCase = true) -> "રાઇડ છોડી દેવામાં આવી: ભાડું ન્યૂનતમથી ઓછું છે."
-                reason.contains("> Max Limit", ignoreCase = true) || reason.contains("exceeds maximum", ignoreCase = true) -> "રાઇડ છોડી દેવામાં આવી: ભાડું મહત્તમથી વધુ છે."
-                else -> "રાઇડ છોડી દેવામાં આવી."
+                reason.contains("< Min Limit", ignoreCase = true) || reason.contains("below minimum", ignoreCase = true) || reason.contains("min fare", ignoreCase = true) -> "ભાડું ઓછું છે."
+                reason.contains("> Max Limit", ignoreCase = true) || reason.contains("exceeds maximum", ignoreCase = true) || reason.contains("max fare", ignoreCase = true) -> "ભાડું વધુ છે."
+                reason.contains("Pickup distance", ignoreCase = true) || reason.contains("pickup", ignoreCase = true) -> "પિકઅપ દૂર છે."
+                reason.contains("Drop distance", ignoreCase = true) || reason.contains("drop", ignoreCase = true) -> "ડ્રોપ દૂર છે."
+                reason.contains("Per-Km rate", ignoreCase = true) || reason.contains("/km", ignoreCase = true) -> "રેટ ઓછો છે."
+                reason.contains("Blacklist", ignoreCase = true) || reason.contains("Blocked", ignoreCase = true) -> "વિસ્તાર બ્લોક છે."
+                else -> "શરતો પૂર્ણ થઈ નથી."
             }
             "mr" -> when {
-                reason.contains("< Min Limit", ignoreCase = true) || reason.contains("below minimum", ignoreCase = true) -> "राइड सोडली गेली: भाडे किमान पेक्षा कमी आहे."
-                else -> "राइड सोडली गेली."
+                reason.contains("< Min Limit", ignoreCase = true) || reason.contains("below minimum", ignoreCase = true) || reason.contains("min fare", ignoreCase = true) -> "भाडे कमी आहे."
+                reason.contains("> Max Limit", ignoreCase = true) || reason.contains("exceeds maximum", ignoreCase = true) || reason.contains("max fare", ignoreCase = true) -> "भाडे जास्त आहे."
+                reason.contains("Pickup distance", ignoreCase = true) || reason.contains("pickup", ignoreCase = true) -> "पिकअप लांब आहे."
+                reason.contains("Drop distance", ignoreCase = true) || reason.contains("drop", ignoreCase = true) -> "ड्रॉप लांब आहे."
+                reason.contains("Per-Km rate", ignoreCase = true) || reason.contains("/km", ignoreCase = true) -> "दर कमी आहे."
+                reason.contains("Blacklist", ignoreCase = true) || reason.contains("Blocked", ignoreCase = true) -> "परिसर ब्लॉक आहे."
+                else -> "अटी पूर्ण झाल्या नाहीत."
             }
-            else -> when {
-                reason.contains("< Min Limit", ignoreCase = true) || reason.contains("below minimum", ignoreCase = true) -> "Ride skipped: fare is below minimum."
-                reason.contains("> Max Limit", ignoreCase = true) || reason.contains("exceeds maximum", ignoreCase = true) -> "Ride skipped: fare exceeds maximum limit."
-                reason.contains("Pickup distance", ignoreCase = true) || reason.contains("exceeds set maximum limit", ignoreCase = true) -> "Ride skipped: pickup distance exceeds maximum limit threshold."
-                else -> "Ride skipped."
+            "bn" -> when {
+                reason.contains("< Min Limit", ignoreCase = true) || reason.contains("below minimum", ignoreCase = true) || reason.contains("min fare", ignoreCase = true) -> "ভাড়া কম।"
+                reason.contains("> Max Limit", ignoreCase = true) || reason.contains("exceeds maximum", ignoreCase = true) || reason.contains("max fare", ignoreCase = true) -> "ভাড়া বেশি।"
+                reason.contains("Pickup distance", ignoreCase = true) || reason.contains("pickup", ignoreCase = true) -> "পিকআপ দূরে।"
+                reason.contains("Drop distance", ignoreCase = true) || reason.contains("drop", ignoreCase = true) -> "ড্রপ দূরে।"
+                reason.contains("Per-Km rate", ignoreCase = true) || reason.contains("/km", ignoreCase = true) -> "রেট কম।"
+                reason.contains("Blacklist", ignoreCase = true) || reason.contains("Blocked", ignoreCase = true) -> "এলাকা ব্লক।"
+                else -> "শর্ত পূরণ হয়নি।"
+            }
+            "ta" -> when {
+                reason.contains("< Min Limit", ignoreCase = true) || reason.contains("below minimum", ignoreCase = true) || reason.contains("min fare", ignoreCase = true) -> "கட்டணம் குறைவு."
+                reason.contains("> Max Limit", ignoreCase = true) || reason.contains("exceeds maximum", ignoreCase = true) || reason.contains("max fare", ignoreCase = true) -> "கட்டணம் அதிகம்."
+                reason.contains("Pickup distance", ignoreCase = true) || reason.contains("pickup", ignoreCase = true) -> "பிக்கப் தொலைவு அதிகம்."
+                reason.contains("Drop distance", ignoreCase = true) || reason.contains("drop", ignoreCase = true) -> "டிராப் தொலைவு அதிகம்."
+                reason.contains("Per-Km rate", ignoreCase = true) || reason.contains("/km", ignoreCase = true) -> "கட்டணம் குறைவு."
+                reason.contains("Blacklist", ignoreCase = true) || reason.contains("Blocked", ignoreCase = true) -> "தடைசெய்யப்பட்ட பகுதி."
+                else -> "நிபந்தனைகள் பொருந்தவில்லை."
+            }
+            "te" -> when {
+                reason.contains("< Min Limit", ignoreCase = true) || reason.contains("below minimum", ignoreCase = true) || reason.contains("min fare", ignoreCase = true) -> "ఛార్జీ తక్కువగా ఉంది."
+                reason.contains("> Max Limit", ignoreCase = true) || reason.contains("exceeds maximum", ignoreCase = true) || reason.contains("max fare", ignoreCase = true) -> "ఛార్జీ ఎక్కువగా ఉంది."
+                reason.contains("Pickup distance", ignoreCase = true) || reason.contains("pickup", ignoreCase = true) -> "పికప్ దూరం ఎక్కువ."
+                reason.contains("Drop distance", ignoreCase = true) || reason.contains("drop", ignoreCase = true) -> "డ్రాప్ దూరం ఎక్కువ."
+                reason.contains("Per-Km rate", ignoreCase = true) || reason.contains("/km", ignoreCase = true) -> "రేటు తక్కువగా ఉంది."
+                reason.contains("Blacklist", ignoreCase = true) || reason.contains("Blocked", ignoreCase = true) -> "బ్లాక్ చేయబడిన ప్రాంతం."
+                else -> "నిబంధనలు సరిపోలలేదు."
+            }
+            "kn" -> when {
+                reason.contains("< Min Limit", ignoreCase = true) || reason.contains("below minimum", ignoreCase = true) || reason.contains("min fare", ignoreCase = true) -> "ಬಾಡಿಗೆ ಕಡಿಮೆಯಾಗಿದೆ."
+                reason.contains("> Max Limit", ignoreCase = true) || reason.contains("exceeds maximum", ignoreCase = true) || reason.contains("max fare", ignoreCase = true) -> "ಬಾಡಿಗೆ ಹೆಚ್ಚಾಗಿದೆ."
+                reason.contains("Pickup distance", ignoreCase = true) || reason.contains("pickup", ignoreCase = true) -> "ಪಿಕಪ್ ದೂರವಾಗಿದೆ."
+                reason.contains("Drop distance", ignoreCase = true) || reason.contains("drop", ignoreCase = true) -> "ಡ್ರಾಪ್ ದೂರವಾಗಿದೆ."
+                reason.contains("Per-Km rate", ignoreCase = true) || reason.contains("/km", ignoreCase = true) -> "ದರ ಕಡಿಮೆಯಾಗಿದೆ."
+                reason.contains("Blacklist", ignoreCase = true) || reason.contains("Blocked", ignoreCase = true) -> "ನಿರ್ಬಂಧಿತ ಪ್ರದೇಶ."
+                else -> "ಷರತ್ತುಗಳು ಹೊಂದಿಕೆಯಾಗಿಲ್ಲ."
+            }
+            "ml" -> when {
+                reason.contains("< Min Limit", ignoreCase = true) || reason.contains("below minimum", ignoreCase = true) || reason.contains("min fare", ignoreCase = true) -> "കൂലി കുറവാണ്."
+                reason.contains("> Max Limit", ignoreCase = true) || reason.contains("exceeds maximum", ignoreCase = true) || reason.contains("max fare", ignoreCase = true) -> "കൂലി കൂടുതലാണ്."
+                reason.contains("Pickup distance", ignoreCase = true) || reason.contains("pickup", ignoreCase = true) -> "പിക്കപ്പ് ദൂരെയാണ്."
+                reason.contains("Drop distance", ignoreCase = true) || reason.contains("drop", ignoreCase = true) -> "ഡ്രോപ്പ് ദൂരെയാണ്."
+                reason.contains("Per-Km rate", ignoreCase = true) || reason.contains("/km", ignoreCase = true) -> "നിരക്ക് കുറവാണ്."
+                reason.contains("Blacklist", ignoreCase = true) || reason.contains("Blocked", ignoreCase = true) -> "ബ്ലോക്ക് ചെയ്ത പ്രദേശം."
+                else -> "വ്യവസ്ഥകൾ പൊരുത്തപ്പെടുന്നില്ല."
+            }
+            "pa" -> when {
+                reason.contains("< Min Limit", ignoreCase = true) || reason.contains("below minimum", ignoreCase = true) || reason.contains("min fare", ignoreCase = true) -> "ਕਿਰਾਇਆ ਘੱਟ ਹੈ।"
+                reason.contains("> Max Limit", ignoreCase = true) || reason.contains("exceeds maximum", ignoreCase = true) || reason.contains("max fare", ignoreCase = true) -> "ਕਿਰਾਇਆ ਵੱਧ ਹੈ।"
+                reason.contains("Pickup distance", ignoreCase = true) || reason.contains("pickup", ignoreCase = true) -> "ਪਿਕਅੱਪ ਦੂਰ ਹੈ।"
+                reason.contains("Drop distance", ignoreCase = true) || reason.contains("drop", ignoreCase = true) -> "ਡ੍ਰੌਪ ਦੂਰ ਹੈ।"
+                reason.contains("Per-Km rate", ignoreCase = true) || reason.contains("/km", ignoreCase = true) -> "ਰੇਟ ਘੱਟ ਹੈ।"
+                reason.contains("Blacklist", ignoreCase = true) || reason.contains("Blocked", ignoreCase = true) -> "ਬਲਾਕ ਕੀਤਾ ਇਲਾਕਾ ਹੈ।"
+                else -> "ਸ਼ਰਤਾਂ ਪੂਰੀਆਂ ਨਹੀਂ ਹੋਈਆਂ।"
+            }
+            "en" -> when {
+                reason.contains("< Min Limit", ignoreCase = true) || reason.contains("below minimum", ignoreCase = true) || reason.contains("min fare", ignoreCase = true) -> "Fare is below minimum."
+                reason.contains("> Max Limit", ignoreCase = true) || reason.contains("exceeds maximum", ignoreCase = true) || reason.contains("max fare", ignoreCase = true) -> "Fare exceeds maximum limit."
+                reason.contains("Pickup distance", ignoreCase = true) || reason.contains("pickup", ignoreCase = true) -> "Pickup distance is too far."
+                reason.contains("Drop distance", ignoreCase = true) || reason.contains("drop", ignoreCase = true) -> "Drop distance is too far."
+                reason.contains("Per-Km rate", ignoreCase = true) || reason.contains("/km", ignoreCase = true) -> "Rate per kilometer is too low."
+                reason.contains("Blacklist", ignoreCase = true) || reason.contains("Blocked", ignoreCase = true) -> "Destination is in a blacklisted area."
+                else -> "Criteria not met."
+            }
+            else -> when { // Hinglish / default
+                reason.contains("< Min Limit", ignoreCase = true) || reason.contains("below minimum", ignoreCase = true) || reason.contains("min fare", ignoreCase = true) -> "Kiraya kam hai."
+                reason.contains("> Max Limit", ignoreCase = true) || reason.contains("exceeds maximum", ignoreCase = true) || reason.contains("max fare", ignoreCase = true) -> "Kiraya zyada hai."
+                reason.contains("Pickup distance", ignoreCase = true) || reason.contains("pickup", ignoreCase = true) -> "Pickup door hai."
+                reason.contains("Drop distance", ignoreCase = true) || reason.contains("drop", ignoreCase = true) -> "Drop door hai."
+                reason.contains("Per-Km rate", ignoreCase = true) || reason.contains("/km", ignoreCase = true) -> "Rate kam hai."
+                reason.contains("Blacklist", ignoreCase = true) || reason.contains("Blocked", ignoreCase = true) -> "Area blocked hai."
+                else -> "Criteria match nahi hua."
             }
         }
 
