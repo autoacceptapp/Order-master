@@ -1904,7 +1904,6 @@ object AppSettings {
                 .putFloat(KEY_LAST_ACCEPTED_FARE, fare.toFloat())
                 .apply()
         }
-        FloatingOverlayService.updateFare(context, fare)
     }
 
     /**

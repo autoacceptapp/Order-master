@@ -1422,7 +1422,12 @@ class AuditRegressionTest {
         try {
             service.onAccessibilityEvent(event)
 
-            val snapshot = RapidoAccessibilityService.getLastSanitizedUiSnapshotJson()
+            val deadlineMs = System.currentTimeMillis() + 2_000L
+            var snapshot = RapidoAccessibilityService.getLastSanitizedUiSnapshotJson()
+            while (snapshot == null && System.currentTimeMillis() < deadlineMs) {
+                Thread.sleep(20L)
+                snapshot = RapidoAccessibilityService.getLastSanitizedUiSnapshotJson()
+            }
             assertNotNull(
                 "TYPE_WINDOWS_CHANGED from systemui must NOT be dropped and should traverse Rapido overlay window",
                 snapshot

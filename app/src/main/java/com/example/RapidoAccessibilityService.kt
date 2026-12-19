@@ -43,6 +43,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Production-ready Android Accessibility Service that monitors on-screen ride/order requests
@@ -62,11 +63,14 @@ open class RapidoAccessibilityService : AccessibilityService() {
         const val COOLDOWN_MS = 2000L // 2 seconds delay between order acceptance
         const val REJECT_DEBOUNCE_MS = 400L // 400ms debounce after rejecting an invalid card
         const val MAX_TRAVERSAL_TIMEOUT_MS = 250L // Generous budget to avoid mid-tree aborts on deeply nested Compose layouts on budget devices
+        const val MAX_HOT_EVENT_TRAVERSAL_TIMEOUT_MS = 60L // Tight Main-thread budget during active dragging or offer transitions
+        const val MAX_DIAGNOSTIC_SNAPSHOT_TIMEOUT_MS = 60L // Lower snapshot budget so diagnostics never stall Main/binder threads
         const val MAX_TRAVERSAL_DEPTH = 30       // Deep traversal support for Rapido Jetpack Compose hierarchies
         const val MIN_COORDINATE_TAP_INTERVAL_MS = 200L // Guard against runaway loops while allowing fast Pro Mode (300-800ms) clicks & retries
         const val MORE_ORDERS_EXPAND_COOLDOWN_MS = 1500L // Prevent rapid re-tapping of "See N more orders"
         const val UI_SNAPSHOT_CAPTURE_INTERVAL_MS = 2000L
         const val MAX_DIAGNOSTIC_NODES = 120
+        const val MAX_HOT_DIAGNOSTIC_NODES = 80
         const val SERVICE_ALERT_CHANNEL_ID = "order_master_service_alert_channel"
         const val SERVICE_KILLED_NOTIFICATION_ID = 2051
         const val PARSE_MISS_REFRESH_THRESHOLD = 3
@@ -508,20 +512,22 @@ open class RapidoAccessibilityService : AccessibilityService() {
             packageName: String,
             screenWidthPx: Int,
             screenHeightPx: Int,
-            capturedAtMs: Long = System.currentTimeMillis()
+            capturedAtMs: Long = System.currentTimeMillis(),
+            maxNodes: Int = MAX_HOT_DIAGNOSTIC_NODES,
+            timeoutMs: Long = MAX_DIAGNOSTIC_SNAPSHOT_TIMEOUT_MS
         ): String {
             val nodesJson = JSONArray()
             val startTime = SystemClock.elapsedRealtime()
             var capturedCount = 0
 
             for ((windowIndex, root) in rootWindows.withIndex()) {
-                if (capturedCount >= MAX_DIAGNOSTIC_NODES) break
+                if (capturedCount >= maxNodes) break
                 val queue = ArrayDeque<Pair<AccessibilityNodeInfo, Int>>()
                 queue.add(root to 0)
 
                 try {
-                    while (queue.isNotEmpty() && capturedCount < MAX_DIAGNOSTIC_NODES) {
-                        if (SystemClock.elapsedRealtime() - startTime > MAX_TRAVERSAL_TIMEOUT_MS) {
+                    while (queue.isNotEmpty() && capturedCount < maxNodes) {
+                        if (SystemClock.elapsedRealtime() - startTime > timeoutMs) {
                             break
                         }
                         val (node, depth) = queue.removeFirst()
@@ -561,9 +567,12 @@ open class RapidoAccessibilityService : AccessibilityService() {
                                 capturedCount++
                             }
 
-                            if (depth < MAX_TRAVERSAL_DEPTH && capturedCount < MAX_DIAGNOSTIC_NODES) {
+                            if (depth < MAX_TRAVERSAL_DEPTH && capturedCount < maxNodes) {
                                 val childCount = node.childCount
                                 for (i in 0 until childCount) {
+                                    if (SystemClock.elapsedRealtime() - startTime > timeoutMs) {
+                                        break
+                                    }
                                     val child = node.getChild(i)
                                     if (child != null) {
                                         queue.add(child to (depth + 1))
@@ -763,6 +772,8 @@ open class RapidoAccessibilityService : AccessibilityService() {
 
     @Volatile
     private var lastUiSnapshotCaptureElapsedMs: Long = 0L
+
+    private val isSnapshotCaptureInFlight = AtomicBoolean(false)
 
     @Volatile
     private var lastParseDiagnosticLogElapsedMs: Long = 0L
@@ -1323,15 +1334,8 @@ open class RapidoAccessibilityService : AccessibilityService() {
             val screenHeightPx = screenHFloat.toInt()
 
             // STRICT REQUIREMENT: If no valid "Accept", "Reject", or "Order Offer" view ID/text node is found on screen,
-            // capture a throttled diagnostic snapshot if due and trigger fast retry polling while layout finishes inflating.
-            if (!hasActiveRideOfferOnScreen(candidateWindows)) {
-                captureThrottledDiagnosticSnapshot(
-                    nowElapsedMs = currentTime,
-                    candidateWindows = candidateWindows,
-                    targetPkg = targetPkg,
-                    screenWidthPx = screenWidthPx,
-                    screenHeightPx = screenHeightPx
-                )
+            // trigger fast retry polling off the Main thread without stalling on diagnostic JSON capture.
+            if (!hasActiveRideOfferOnScreen(candidateWindows, timeoutMs = MAX_HOT_EVENT_TRAVERSAL_TIMEOUT_MS)) {
                 scheduleNodeRenderRetry(detectionStartElapsedMs)
                 return
             }
@@ -1343,23 +1347,7 @@ open class RapidoAccessibilityService : AccessibilityService() {
             parsedOffers = offers
             onOfferParseOutcome(hasActiveOfferWindow = true, parsedCount = offers.size, nowElapsedMs = currentTime)
 
-            if (offers.isNotEmpty()) {
-                val detectedFare = offers.firstNotNullOfOrNull { it.totalFare?.takeIf { f -> f > 0 } }
-                if (detectedFare != null && detectedFare > 0.0) {
-                    AppSettings.updateLastAcceptedFare(this, detectedFare)
-                }
-            }
-
             if (offers.isEmpty()) {
-                // Capture latest sanitized tree whenever an active offer screen fails to parse cards
-                captureThrottledDiagnosticSnapshot(
-                    nowElapsedMs = currentTime,
-                    candidateWindows = candidateWindows,
-                    targetPkg = targetPkg,
-                    screenWidthPx = screenWidthPx,
-                    screenHeightPx = screenHeightPx,
-                    forceCapture = true
-                )
                 if (currentTime - lastParseDiagnosticLogElapsedMs >= 10_000L) {
                     lastParseDiagnosticLogElapsedMs = currentTime
                     AppSettings.addLog(
@@ -1369,6 +1357,15 @@ open class RapidoAccessibilityService : AccessibilityService() {
                     )
                 }
                 scheduleNodeRenderRetry(detectionStartElapsedMs)
+                // Capture sanitized tree strictly asynchronously on Dispatchers.Default so retry polling is never blocked
+                captureThrottledDiagnosticSnapshot(
+                    nowElapsedMs = currentTime,
+                    candidateWindows = candidateWindows,
+                    targetPkg = targetPkg,
+                    screenWidthPx = screenWidthPx,
+                    screenHeightPx = screenHeightPx,
+                    forceCapture = true
+                )
                 return
             }
 
@@ -1416,23 +1413,54 @@ open class RapidoAccessibilityService : AccessibilityService() {
         screenHeightPx: Int,
         forceCapture: Boolean = false
     ) {
-        if (forceCapture || (nowElapsedMs - lastUiSnapshotCaptureElapsedMs >= UI_SNAPSHOT_CAPTURE_INTERVAL_MS)) {
-            lastUiSnapshotCaptureElapsedMs = nowElapsedMs
-            runCatching {
-                captureSanitizedUiSnapshot(
-                    rootWindows = candidateWindows,
-                    packageName = targetPkg,
-                    screenWidthPx = screenWidthPx,
-                    screenHeightPx = screenHeightPx
-                )
+        if (!forceCapture && (isPollingRetryActive || (nowElapsedMs - lastUiSnapshotCaptureElapsedMs < UI_SNAPSHOT_CAPTURE_INTERVAL_MS))) {
+            return
+        }
+        if (candidateWindows.isEmpty() || !isSnapshotCaptureInFlight.compareAndSet(false, true)) {
+            return
+        }
+
+        // Obtain independent node copies before crossing threads so Main-thread recycling
+        // can never race with Dispatchers.Default traversal.
+        val clonedRoots = candidateWindows.mapNotNull { root ->
+            try {
+                @Suppress("DEPRECATION")
+                AccessibilityNodeInfo.obtain(root)
+            } catch (_: Exception) {
+                null
+            }
+        }
+        if (clonedRoots.isEmpty()) {
+            isSnapshotCaptureInFlight.set(false)
+            return
+        }
+
+        lastUiSnapshotCaptureElapsedMs = nowElapsedMs
+        serviceScope.launch(Dispatchers.Default) {
+            try {
+                runCatching {
+                    captureSanitizedUiSnapshot(
+                        rootWindows = clonedRoots,
+                        packageName = targetPkg,
+                        screenWidthPx = screenWidthPx,
+                        screenHeightPx = screenHeightPx,
+                        maxNodes = MAX_HOT_DIAGNOSTIC_NODES,
+                        timeoutMs = MAX_DIAGNOSTIC_SNAPSHOT_TIMEOUT_MS
+                    )
+                }
+            } finally {
+                for (cloned in clonedRoots) {
+                    recycleNode(cloned)
+                }
+                isSnapshotCaptureInFlight.set(false)
             }
         }
     }
 
     /**
-     * Schedules a fast retry polling loop (40ms for the first 320ms, then 75ms up to ~1.5s)
-     * when a potential offer event arrives before the Rapido card UI has fully rendered.
-     * Prevents missed order clicks due to asynchronous UI transitions without adding 100ms initial lag.
+     * Schedules a fast retry polling loop (25ms for the first 250ms, then 65ms up to ~1.3s)
+     * on Dispatchers.Default when a potential offer event arrives before the Rapido card UI has rendered.
+     * Prevents missed order clicks due to asynchronous UI transitions without stalling the Main thread.
      */
     private fun scheduleNodeRenderRetry(initialDetectElapsedMs: Long = SystemClock.elapsedRealtime()) {
         if (isPollingRetryActive || isPendingExecution) return
@@ -1442,10 +1470,10 @@ open class RapidoAccessibilityService : AccessibilityService() {
         serviceScope.launch(Dispatchers.Default) {
             try {
                 var attempts = 0
-                val maxAttempts = 24 // 8 x 40ms (320ms) + 16 x 75ms (1200ms) = 1520ms total
+                val maxAttempts = 26 // 10 x 25ms (~250ms) + 16 x 65ms (~1040ms) = ~1.29s total
                 while (attempts < maxAttempts && !isPendingExecution && isServiceRunning) {
                     if (attempts > 0) {
-                        val stepDelayMs = if (attempts < 8) 35L else 70L
+                        val stepDelayMs = if (attempts < 10) 25L else 65L
                         delay(stepDelayMs)
                     }
                     attempts++
@@ -1598,11 +1626,17 @@ open class RapidoAccessibilityService : AccessibilityService() {
                 var inspectedCount = 0
                 var enqueuedCount = 1
                 var reachedMaxDepth = false
+                var timedOut = false
                 val maxDepth = 18
                 val maxNodes = 120
+                val bfsStartTime = SystemClock.elapsedRealtime()
 
                 try {
                     while (queue.isNotEmpty() && inspectedCount < maxNodes) {
+                        if (SystemClock.elapsedRealtime() - bfsStartTime > MAX_HOT_EVENT_TRAVERSAL_TIMEOUT_MS) {
+                            timedOut = true
+                            break
+                        }
                         val (node, depth) = queue.removeFirst()
                         inspectedCount++
                         try {
@@ -1624,6 +1658,10 @@ open class RapidoAccessibilityService : AccessibilityService() {
                             } else if (depth < maxDepth && enqueuedCount < maxNodes) {
                                 for (i in 0 until childCount) {
                                     if (enqueuedCount >= maxNodes) break
+                                    if (SystemClock.elapsedRealtime() - bfsStartTime > MAX_HOT_EVENT_TRAVERSAL_TIMEOUT_MS) {
+                                        timedOut = true
+                                        break
+                                    }
                                     val child = node.getChild(i) ?: continue
                                     queue.add(Pair(child, depth + 1))
                                     enqueuedCount++
@@ -1636,13 +1674,13 @@ open class RapidoAccessibilityService : AccessibilityService() {
                         }
                     }
 
-                    // Return true if the BFS hits maxNodes or maxDepth on a targetPkg TYPE_WINDOW_CONTENT_CHANGED event
+                    // Return true if the BFS hits maxNodes, maxDepth, or tight time budget on a targetPkg TYPE_WINDOW_CONTENT_CHANGED event
                     // so RideOfferParser.parseCards() evaluates the full screen.
                     val targetPkg = getEffectiveTargetPackage()
                     val eventPkg = event.packageName?.toString() ?: ""
                     if (event.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED &&
                         eventPkg == targetPkg &&
-                        (inspectedCount >= maxNodes || enqueuedCount >= maxNodes || reachedMaxDepth)
+                        (inspectedCount >= maxNodes || enqueuedCount >= maxNodes || reachedMaxDepth || timedOut)
                     ) {
                         return true
                     }
@@ -2463,7 +2501,7 @@ open class RapidoAccessibilityService : AccessibilityService() {
                 }
 
                 var skipDuplicateGesture = false
-                if (clicked && clickable != null && !hasAuthoritativeViewId && candidateWindows.isNotEmpty() && !isPro) {
+                if (clicked && clickable != null && !hasAuthoritativeViewId && candidateWindows.isNotEmpty() && !isPro && !adaptiveGesturePreferred) {
                     delay(10L)
                     val postComposeRoots = getAllRootWindows()
                     try {
@@ -2510,7 +2548,7 @@ open class RapidoAccessibilityService : AccessibilityService() {
                 } finally {
                     FloatingOverlayService.setTemporarilyUntouchable(false)
                 }
-            } else if (clicked) {
+            } else if (clicked && !adaptiveGesturePreferred) {
                 val verificationDelay = if (isPro) 60L else 450L
                 delay(verificationDelay)
                 val postClickWindows = getAllRootWindows()
@@ -2800,6 +2838,9 @@ open class RapidoAccessibilityService : AccessibilityService() {
                         } else null
 
                     try {
+                        val isPro = PassManager.isAccessGranted(this) || LicenseManager.hasAnyAutoAcceptCapability()
+                        val adaptiveGesturePreferred = isPro || (AppSettings.isAdaptiveClickEnabled(this) &&
+                            SmartOptimizationEngine.shouldPreferDirectGesture(isAdaptiveEnabled = true))
                         val hasRetainedAuthoritativeViewId =
                             clickableTarget != null && !clickableTarget.viewIdResourceName.isNullOrBlank()
                         if (clickableTarget != null) {
@@ -2830,8 +2871,7 @@ open class RapidoAccessibilityService : AccessibilityService() {
                                 }
                                 clicked = gestureDispatched || clicked
                             }
-                        } else if (clicked) {
-                            val isPro = PassManager.isAccessGranted(this) || LicenseManager.hasAnyAutoAcceptCapability()
+                        } else if (clicked && !adaptiveGesturePreferred) {
                             val verificationDelay = if (isPro) 60L else 450L
                             delay(verificationDelay)
                             val postClickWindows = getAllRootWindows()
@@ -4204,7 +4244,10 @@ open class RapidoAccessibilityService : AccessibilityService() {
      * Strict Check: Returns true ONLY if any candidate window contains an active Accept button,
      * Reject button, or explicit ride request popup card container (single combined BFS pass per window).
      */
-    fun hasActiveRideOfferOnScreen(rootWindows: List<AccessibilityNodeInfo>): Boolean {
+    fun hasActiveRideOfferOnScreen(
+        rootWindows: List<AccessibilityNodeInfo>,
+        timeoutMs: Long = MAX_TRAVERSAL_TIMEOUT_MS
+    ): Boolean {
         for (root in rootWindows) {
             val queue = ArrayDeque<Pair<AccessibilityNodeInfo, Int>>()
             @Suppress("DEPRECATION")
@@ -4213,7 +4256,7 @@ open class RapidoAccessibilityService : AccessibilityService() {
 
             try {
                 while (queue.isNotEmpty()) {
-                    if (SystemClock.elapsedRealtime() - startTime > MAX_TRAVERSAL_TIMEOUT_MS) {
+                    if (SystemClock.elapsedRealtime() - startTime > timeoutMs) {
                         break
                     }
                     val (node, depth) = queue.removeFirst()
@@ -4239,7 +4282,7 @@ open class RapidoAccessibilityService : AccessibilityService() {
                         if (depth < MAX_TRAVERSAL_DEPTH) {
                             val childCount = node.childCount
                             for (i in 0 until childCount) {
-                                if (SystemClock.elapsedRealtime() - startTime > MAX_TRAVERSAL_TIMEOUT_MS) {
+                                if (SystemClock.elapsedRealtime() - startTime > timeoutMs) {
                                     break
                                 }
                                 val child = node.getChild(i) ?: continue

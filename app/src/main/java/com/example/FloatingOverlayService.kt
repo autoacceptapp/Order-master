@@ -44,6 +44,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlin.math.hypot
 import kotlin.math.roundToInt
@@ -374,6 +376,10 @@ class FloatingOverlayService : Service() {
     private var lastVisualBgColor: Int? = null
     private var lastVisualStrokeColor: Int? = null
     private var lastVisualModeText: String? = null
+    @Volatile
+    private var isOverlayDragging: Boolean = false
+    private var cachedUsableBounds: OverlayDragBounds? = null
+    private var cachedBoundsButtonSizePx: Int = -1
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     internal val mainHandler = Handler(Looper.getMainLooper())
 
@@ -482,6 +488,17 @@ class FloatingOverlayService : Service() {
         )
     }
 
+    private fun getCachedUsableOverlayBoundsPx(buttonSizePx: Int): OverlayDragBounds {
+        val existing = cachedUsableBounds
+        if (existing != null && cachedBoundsButtonSizePx == buttonSizePx) {
+            return existing
+        }
+        return getUsableOverlayBoundsPx(buttonSizePx).also {
+            cachedUsableBounds = it
+            cachedBoundsButtonSizePx = buttonSizePx
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
         isServiceRunning = true
@@ -510,6 +527,8 @@ class FloatingOverlayService : Service() {
 
         val sizePx = dpToPx(OVERLAY_SIZE_DP)
         val bounds = getUsableOverlayBoundsPx(sizePx)
+        cachedUsableBounds = bounds
+        cachedBoundsButtonSizePx = sizePx
 
         params.x = params.x.coerceIn(bounds.minX, bounds.maxX)
         params.y = params.y.coerceIn(bounds.minY, bounds.maxY)
@@ -766,8 +785,9 @@ class FloatingOverlayService : Service() {
                     initialTouchX = event.rawX
                     initialTouchY = event.rawY
                     isDragging = false
+                    isOverlayDragging = false
                     downTimeElapsedMs = SystemClock.elapsedRealtime()
-                    cachedDragBounds = getUsableOverlayBoundsPx(buttonSizePx)
+                    cachedDragBounds = getCachedUsableOverlayBoundsPx(buttonSizePx)
                     lastLayoutUpdateMs = 0L
 
                     // Visual touch down feedback
@@ -811,11 +831,12 @@ class FloatingOverlayService : Service() {
 
                     if (!isDragging && hypot(dx.toDouble(), dy.toDouble()) > touchSlop) {
                         isDragging = true
+                        isOverlayDragging = true
                         longPressRunnable?.let { mainHandler.removeCallbacks(it) }
                     }
 
                     if (isDragging) {
-                        val dragBounds = cachedDragBounds ?: getUsableOverlayBoundsPx(buttonSizePx).also { cachedDragBounds = it }
+                        val dragBounds = cachedDragBounds ?: getCachedUsableOverlayBoundsPx(buttonSizePx).also { cachedDragBounds = it }
 
                         val newX = (initialX + dx).coerceIn(dragBounds.minX, dragBounds.maxX)
                         val newY = (initialY + dy).coerceIn(dragBounds.minY, dragBounds.maxY)
@@ -842,6 +863,7 @@ class FloatingOverlayService : Service() {
                     val pressDuration = SystemClock.elapsedRealtime() - downTimeElapsedMs
                     val wasDragging = isDragging
                     isDragging = false
+                    isOverlayDragging = false
                     activePointerId = MotionEvent.INVALID_POINTER_ID
 
                     if (!isTouchSuppressedByAutoTap() &&
@@ -852,7 +874,7 @@ class FloatingOverlayService : Service() {
                         toggleMode()
                     } else if (wasDragging) {
                         // Gently snap to nearest edge to keep center of Rapido order cards clear
-                        val dragBounds = cachedDragBounds ?: getUsableOverlayBoundsPx(buttonSizePx)
+                        val dragBounds = cachedDragBounds ?: getCachedUsableOverlayBoundsPx(buttonSizePx)
                         val snappedX = computeSnappedEdgeX(
                             currentX = params.x,
                             bounds = dragBounds,
@@ -877,6 +899,7 @@ class FloatingOverlayService : Service() {
                     longPressRunnable?.let { mainHandler.removeCallbacks(it) }
                     card.animate().scaleX(1.0f).scaleY(1.0f).setDuration(150).start()
                     isDragging = false
+                    isOverlayDragging = false
                     activePointerId = MotionEvent.INVALID_POINTER_ID
                     cachedDragBounds = null
                     true
@@ -970,6 +993,11 @@ class FloatingOverlayService : Service() {
      *        or "LOCK" when unentitled/locked
      */
     internal fun updateVisualState(isAutoClickEnabled: Boolean) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { updateVisualState(isAutoClickEnabled) }
+            return
+        }
+
         val isLicensed = LicenseManager.hasAnyAutoAcceptCapability()
         val effectiveAutoClick = isLicensed &&
             isAutoClickEnabled &&
@@ -1019,39 +1047,36 @@ class FloatingOverlayService : Service() {
 
     /**
      * Dynamically updates fare in center text.
-     * Enforces strict single UI-thread execution, cancels any ongoing scaling animations,
-     * explicitly resets the TextView buffer before setting the new formatted fare string,
-     * and forces an immediate layout recalculation and redraw to eliminate text mixing or ghosting.
+     * Deduplicates unchanged values, avoids forced layout/invalidate thrashing,
+     * and skips the pulse animation while the user is actively dragging the overlay.
      */
     private fun updateFareText(fare: Double?) {
         val runnable = Runnable {
             val tv = tvFare ?: return@Runnable
             val text = formatFare(fare)
+            if (tv.text.toString() == text) return@Runnable
 
-            // Cancel any pending animations to reset transformation matrix
+            // Cancel any pending animations and reset scale before setting the new value
             tv.animate().cancel()
             tv.scaleX = 1.0f
             tv.scaleY = 1.0f
 
-            // Safeguard: explicitly reset previous text before writing the new fare
-            tv.text = ""
             tv.text = text
-            tv.requestLayout()
-            tv.invalidate()
 
-            // Subtle pulse animation on new fare update
-            tv.animate()
-                .scaleX(1.15f)
-                .scaleY(1.15f)
-                .setDuration(120)
-                .withEndAction {
-                    tv.animate()
-                        .scaleX(1.0f)
-                        .scaleY(1.0f)
-                        .setDuration(120)
-                        .start()
-                }
-                .start()
+            if (!isOverlayDragging) {
+                tv.animate()
+                    .scaleX(1.12f)
+                    .scaleY(1.12f)
+                    .setDuration(100)
+                    .withEndAction {
+                        tv.animate()
+                            .scaleX(1.0f)
+                            .scaleY(1.0f)
+                            .setDuration(100)
+                            .start()
+                    }
+                    .start()
+            }
         }
 
         if (Looper.myLooper() == Looper.getMainLooper()) {
@@ -1061,15 +1086,50 @@ class FloatingOverlayService : Service() {
         }
     }
 
+    private data class OverlayVisualInputs(
+        val isAutoAcceptEnabled: Boolean,
+        val isFloatingOverlayEnabled: Boolean,
+        val isAutoClickEnabled: Boolean,
+        val isVoiceAnnouncerEnabled: Boolean
+    )
+
+    private data class LicenseVisualInputs(
+        val status: AccessStatus,
+        val unlockedFeatures: Map<String, Long>,
+        val lockedFeatures: Set<String>
+    )
+
     /**
      * Observes reactive AppSettings & Session Fare StateFlows.
-     * Automatically stops and hides the overlay when Master Toggle or Floating Toggle is disabled.
+     * Combines settings and licensing changes into a single distinct collector so visual updates
+     * never fire redundantly or on unrelated fare-only emissions.
      */
     private fun observeSettingsAndFare() {
+        val settingsVisualFlow = AppSettings.settingsState
+            .map { state ->
+                OverlayVisualInputs(
+                    isAutoAcceptEnabled = state.isAutoAcceptEnabled,
+                    isFloatingOverlayEnabled = state.isFloatingOverlayEnabled,
+                    isAutoClickEnabled = state.isAutoClickEnabled,
+                    isVoiceAnnouncerEnabled = state.isVoiceAnnouncerEnabled
+                )
+            }
+            .distinctUntilChanged()
+
+        val licenseVisualFlow = combine(
+            LicenseManager.accessStatus,
+            LicenseManager.unlockedFeatures,
+            LicenseManager.lockedFeatures
+        ) { status, unlocked, locked ->
+            LicenseVisualInputs(status, unlocked, locked)
+        }.distinctUntilChanged()
+
         serviceScope.launch {
-            AppSettings.settingsState.collectLatest { state ->
-                val masterOn = state.isAutoAcceptEnabled
-                val overlayOn = state.isFloatingOverlayEnabled
+            combine(settingsVisualFlow, licenseVisualFlow) { overlayState, licenseState ->
+                overlayState to licenseState
+            }.collectLatest { (overlayState, licenseState) ->
+                val masterOn = overlayState.isAutoAcceptEnabled
+                val overlayOn = overlayState.isFloatingOverlayEnabled
 
                 // Specification Rule 2: Floating Button must ONLY be visible when Master ON + Floating ON
                 if (!masterOn || !overlayOn) {
@@ -1078,33 +1138,22 @@ class FloatingOverlayService : Service() {
                     return@collectLatest
                 }
 
-                updateVisualState(state.isAutoClickEnabled)
+                if (licenseState.status !is AccessStatus.Loading &&
+                    !LicenseManager.isFeatureUnlocked(FeatureIds.FLOATING_OVERLAY)
+                ) {
+                    Log.w(TAG, "Floating overlay access unavailable (status=${licenseState.status}). Removing overlay view and stopping service.")
+                    removeOverlayView()
+                    stopSelf()
+                    return@collectLatest
+                }
+
+                updateVisualState(overlayState.isAutoClickEnabled)
             }
         }
 
         serviceScope.launch(Dispatchers.Main) {
             AppSettings.lastAcceptedFareFlow.collectLatest { fare ->
                 updateFareText(fare)
-            }
-        }
-
-        serviceScope.launch {
-            combine(
-                LicenseManager.accessStatus,
-                LicenseManager.unlockedFeatures,
-                LicenseManager.lockedFeatures
-            ) { status, _, _ ->
-                status
-            }.collectLatest { status ->
-                if (status !is AccessStatus.Loading &&
-                    !LicenseManager.isFeatureUnlocked(FeatureIds.FLOATING_OVERLAY)
-                ) {
-                    Log.w(TAG, "Floating overlay access unavailable (status=$status). Removing overlay view and stopping service.")
-                    removeOverlayView()
-                    stopSelf()
-                } else {
-                    updateVisualState(AppSettings.isAutoClickEnabled(this@FloatingOverlayService))
-                }
             }
         }
     }
@@ -1395,6 +1444,9 @@ class FloatingOverlayService : Service() {
         super.onDestroy()
         isServiceRunning = false
         isTemporarilyUntouchable = false
+        isOverlayDragging = false
+        cachedUsableBounds = null
+        cachedBoundsButtonSizePx = -1
         voiceAutoEnabledByOverlay = false
         if (activeInstance === this) {
             activeInstance = null
