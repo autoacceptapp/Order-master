@@ -324,14 +324,14 @@ fun OrderHistoryScreen(
                 onClick = { viewModel.setHistoryStatusFilter(HistoryFilter.ALL) },
                 label = {
                     Text(
-                        "Sabhi ($totalOrdersCount)",
+                        "All ($totalOrdersCount)",
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         softWrap = false,
                         overflow = TextOverflow.Ellipsis
                     )
                 },
-                shape = RoundedCornerShape(12.dp),
+                shape = RoundedCornerShape(999.dp),
                 modifier = Modifier.heightIn(min = 48.dp)
             )
             FilterChip(
@@ -339,7 +339,7 @@ fun OrderHistoryScreen(
                 onClick = { viewModel.setHistoryStatusFilter(HistoryFilter.ACCEPTED) },
                 label = {
                     Text(
-                        "Li Gayi",
+                        "Accepted",
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         softWrap = false,
@@ -350,11 +350,11 @@ fun OrderHistoryScreen(
                     Icon(
                         imageVector = Icons.Default.CheckCircle,
                         contentDescription = null,
-                        tint = PrimaryEmerald,
+                        tint = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(16.dp)
                     )
                 },
-                shape = RoundedCornerShape(12.dp),
+                shape = RoundedCornerShape(999.dp),
                 modifier = Modifier.heightIn(min = 48.dp)
             )
             FilterChip(
@@ -362,7 +362,7 @@ fun OrderHistoryScreen(
                 onClick = { viewModel.setHistoryStatusFilter(HistoryFilter.IGNORED) },
                 label = {
                     Text(
-                        "Chhodi",
+                        "Skipped",
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         softWrap = false,
@@ -377,7 +377,30 @@ fun OrderHistoryScreen(
                         modifier = Modifier.size(16.dp)
                     )
                 },
-                shape = RoundedCornerShape(12.dp),
+                shape = RoundedCornerShape(999.dp),
+                modifier = Modifier.heightIn(min = 48.dp)
+            )
+            FilterChip(
+                selected = statusFilter == HistoryFilter.HIGH_TIP,
+                onClick = { viewModel.setHistoryStatusFilter(HistoryFilter.HIGH_TIP) },
+                label = {
+                    Text(
+                        "High Tip",
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Default.CardGiftcard,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.secondary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                },
+                shape = RoundedCornerShape(999.dp),
                 modifier = Modifier.heightIn(min = 48.dp)
             )
         }
@@ -467,18 +490,45 @@ fun OrderHistoryScreen(
                 modifier = Modifier.weight(1f)
             )
         } else {
+            val dayKeyFormat = remember { SimpleDateFormat("yyyyMMdd", Locale.US) }
+            val dayLabelFormat = remember { SimpleDateFormat("dd MMM yyyy", Locale.getDefault()) }
+            val todayKey = remember { dayKeyFormat.format(Date()) }
+            val yesterdayKey = remember {
+                val cal = java.util.Calendar.getInstance()
+                cal.add(java.util.Calendar.DAY_OF_YEAR, -1)
+                dayKeyFormat.format(cal.time)
+            }
+            val groupedOrders = remember(orders, todayKey, yesterdayKey) {
+                orders.groupBy { order ->
+                    val k = dayKeyFormat.format(Date(order.timestamp))
+                    when (k) {
+                        todayKey -> "TODAY"
+                        yesterdayKey -> "YESTERDAY"
+                        else -> dayLabelFormat.format(Date(order.timestamp)).uppercase(Locale.getDefault())
+                    }
+                }
+            }
             LazyColumn(
                 modifier = Modifier
                     .weight(1f)
                     .testTag("orders_history_list"),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                items(orders, key = { it.id }) { order ->
-                    OrderHistoryCard(
-                        order = order,
-                        formattedDate = dateFormat.format(Date(order.timestamp)),
-                        onDelete = { viewModel.deleteOrder(order.id) }
-                    )
+                groupedOrders.forEach { (dayHeader, dayOrders) ->
+                    item(key = "day_header_$dayHeader") {
+                        CockpitSectionHeader(
+                            title = dayHeader,
+                            subtitle = "${dayOrders.count { it.isAccepted }} accepted • ₹${dayOrders.filter { it.isAccepted }.sumOf { it.fare.toInt() }}",
+                            accentColor = MaterialTheme.colorScheme.secondary
+                        )
+                    }
+                    items(dayOrders, key = { it.id }) { order ->
+                        OrderHistoryCard(
+                            order = order,
+                            formattedDate = dateFormat.format(Date(order.timestamp)),
+                            onDelete = { viewModel.deleteOrder(order.id) }
+                        )
+                    }
                 }
             }
         }

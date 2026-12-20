@@ -219,7 +219,11 @@ class MainActivity : ComponentActivity() {
         GitHubUpdateManager.autoCheckForUpdates(this, lifecycleScope)
 
         setContent {
-            CaptainAutoAcceptTheme {
+            val savedThemeId by AppSettings.themeModeFlow.collectAsState()
+            val resolvedThemeMode = remember(savedThemeId) {
+                com.example.ui.theme.AppThemeMode.fromId(AppSettings.getThemeMode(this))
+            }
+            CaptainAutoAcceptTheme(themeMode = resolvedThemeMode) {
                 val isLanguageSelected by AppSettings.isLanguageSelectedFlow.collectAsState()
                 val isOnboardingCompleted by AppSettings.isOnboardingCompletedFlow.collectAsState()
                 val accessStatus by LicenseManager.accessStatus.collectAsState()

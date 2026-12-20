@@ -366,6 +366,9 @@ object AppSettings {
     private val _lastAcceptedFareFlow = MutableStateFlow<Double?>(null)
     val lastAcceptedFareFlow: StateFlow<Double?> = _lastAcceptedFareFlow.asStateFlow()
 
+    private val _themeModeFlow = MutableStateFlow("captain_volt")
+    val themeModeFlow: StateFlow<String> = _themeModeFlow.asStateFlow()
+
     private val _logsFlow = MutableStateFlow<List<ActivityLogEntry>>(
         listOf(
             ActivityLogEntry(
@@ -1902,6 +1905,33 @@ object AppSettings {
             context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 .edit()
                 .putFloat(KEY_LAST_ACCEPTED_FARE, fare.toFloat())
+                .apply()
+        }
+    }
+
+    const val KEY_THEME_MODE = "key_app_theme_mode"
+
+    fun getThemeMode(context: Context? = null): String {
+        if (context != null) {
+            val saved = runCatching {
+                context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    .getString(KEY_THEME_MODE, null)
+            }.getOrNull()
+            if (!saved.isNullOrBlank()) {
+                _themeModeFlow.value = saved
+                return saved
+            }
+        }
+        return _themeModeFlow.value
+    }
+
+    fun setThemeMode(context: Context, modeId: String) {
+        if (_themeModeFlow.value == modeId) return
+        _themeModeFlow.value = modeId
+        runCatching {
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putString(KEY_THEME_MODE, modeId)
                 .apply()
         }
     }

@@ -130,6 +130,7 @@ import com.example.ui.theme.SuccessBright
 import com.example.ui.theme.SurfaceStroke
 import java.util.Locale
 import kotlin.math.roundToInt
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -405,10 +406,115 @@ fun FilterSettingsScreen(
             },
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(bottom = 10.dp)
+                .padding(bottom = 8.dp)
         )
 
+        val filterListState = androidx.compose.foundation.lazy.rememberLazyListState()
+        val filterScrollScope = androidx.compose.runtime.rememberCoroutineScope()
+        val filterHaptics = androidx.compose.ui.platform.LocalHapticFeedback.current
+        var selectedFilterTab by remember { androidx.compose.runtime.mutableIntStateOf(0) }
+
+        val minFarePreview = if (settingsState.isMinFareEnabled) "₹${settingsState.minFare.roundToInt()}+" else "Any ₹"
+        val pickupPreview = if (settingsState.isMaxPickupDistanceEnabled) {
+            "${String.format(Locale.US, "%.1f", settingsState.maxPickupDistance)}km ke andar"
+        } else {
+            "koi bhi pickup"
+        }
+        val instantPreviewText = "$minFarePreview aur $pickupPreview wali rides accept hongi"
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("filter_segment_tabs")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    val tabs = listOf(
+                        Triple(0, "Fare", 3),
+                        Triple(1, "Distance", 6),
+                        Triple(2, "Areas", 9)
+                    )
+                    tabs.forEach { (idx, label, targetIndex) ->
+                        val active = selectedFilterTab == idx
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(
+                                    if (active) MaterialTheme.colorScheme.primary
+                                    else Color.Transparent
+                                )
+                                .clickable {
+                                    filterHaptics.performHapticFeedback(
+                                        androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove
+                                    )
+                                    selectedFilterTab = idx
+                                    filterScrollScope.launch {
+                                        filterListState.animateScrollToItem(targetIndex)
+                                    }
+                                }
+                                .testTag("filter_tab_${label.lowercase(Locale.ROOT)}"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelLarge.copy(
+                                    fontFamily = com.example.ui.theme.OutfitFontFamily,
+                                    fontWeight = if (active) FontWeight.Black else FontWeight.SemiBold,
+                                    color = if (active) Color.Black else MaterialTheme.colorScheme.onSurfaceVariant
+                                ),
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+                }
+            }
+
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.10f),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Tune,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Text(
+                        text = instantPreviewText,
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            color = MaterialTheme.colorScheme.onSurface,
+                            fontWeight = FontWeight.SemiBold
+                        ),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+
         LazyColumn(
+            state = filterListState,
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()

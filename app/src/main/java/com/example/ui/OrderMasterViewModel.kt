@@ -33,7 +33,8 @@ import java.util.Locale
 enum class HistoryFilter {
     ALL,
     ACCEPTED,
-    IGNORED
+    IGNORED,
+    HIGH_TIP
 }
 
 class OrderMasterViewModel(application: Application) : AndroidViewModel(application) {
@@ -64,6 +65,12 @@ class OrderMasterViewModel(application: Application) : AndroidViewModel(applicat
                 HistoryFilter.ALL -> true
                 HistoryFilter.ACCEPTED -> order.isAccepted
                 HistoryFilter.IGNORED -> !order.isAccepted
+                HistoryFilter.HIGH_TIP -> {
+                    order.decisionReason.contains("tip", ignoreCase = true) ||
+                        order.decisionReason.contains("boost", ignoreCase = true) ||
+                        order.decisionReason.contains("surge", ignoreCase = true) ||
+                        order.fare >= 120.0
+                }
             }
             val matchesQuery = if (query.isBlank()) {
                 true

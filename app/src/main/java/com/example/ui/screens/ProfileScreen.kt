@@ -3,6 +3,7 @@ package com.example.ui.screens
 import android.os.Build
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -513,6 +514,85 @@ fun ProfileScreen(
                                     color = MaterialTheme.colorScheme.surface
                                 )
                             )
+                        }
+                    }
+                }
+            }
+        }
+
+        // 1b. Riding Theme Selector (Night AMOLED / Sunlight / Minimal Fintech)
+        item {
+            val currentThemeId by com.example.AppSettings.themeModeFlow.collectAsState()
+            val themeHaptics = androidx.compose.ui.platform.LocalHapticFeedback.current
+            val modes = com.example.ui.theme.AppThemeMode.entries
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                CockpitSectionHeader(
+                    title = "RIDING THEME",
+                    subtitle = "Dhoop ya raat ke hisaab se choose karein"
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("profile_theme_selector_row"),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    modes.forEach { mode ->
+                        val selected = currentThemeId == mode.id
+                        val swatchColor = when (mode) {
+                            com.example.ui.theme.AppThemeMode.CAPTAIN_VOLT -> Color(0xFFFACC15)
+                            com.example.ui.theme.AppThemeMode.DAYLIGHT_RIDER -> Color(0xFF1D4ED8)
+                            com.example.ui.theme.AppThemeMode.MINIMAL_FINTECH -> Color(0xFFA3E635)
+                        }
+                        val swatchBg = when (mode) {
+                            com.example.ui.theme.AppThemeMode.CAPTAIN_VOLT -> Color(0xFF000000)
+                            com.example.ui.theme.AppThemeMode.DAYLIGHT_RIDER -> Color(0xFFF8FAFC)
+                            com.example.ui.theme.AppThemeMode.MINIMAL_FINTECH -> Color(0xFF0E0F11)
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                            else MaterialTheme.colorScheme.surface,
+                            border = BorderStroke(
+                                if (selected) 1.5.dp else 0.75.dp,
+                                if (selected) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 64.dp)
+                                .clip(RoundedCornerShape(16.dp))
+                                .clickable {
+                                    themeHaptics.performHapticFeedback(
+                                        androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove
+                                    )
+                                    com.example.AppSettings.setThemeMode(context, mode.id)
+                                    Toast.makeText(context, "${mode.label} theme applied", Toast.LENGTH_SHORT).show()
+                                }
+                                .testTag("theme_option_${mode.id}")
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(26.dp)
+                                        .clip(CircleShape)
+                                        .background(swatchBg)
+                                        .border(3.dp, swatchColor, CircleShape)
+                                )
+                                Text(
+                                    text = mode.label.substringBefore(" "),
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontFamily = com.example.ui.theme.OutfitFontFamily,
+                                        fontWeight = if (selected) FontWeight.Black else FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    ),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                     }
                 }

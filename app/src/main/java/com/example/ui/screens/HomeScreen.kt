@@ -335,24 +335,78 @@ fun HomeScreen(
         // =========================================================================================
         // PRIORITY ALERTS: SELF-HEALING 1-TAP SETUP & PENDING UTR
         // =========================================================================================
-        if (!isServiceRunningInSystem || !isOverlayEnabled || !isBatteryUnrestricted) {
-            FixSetupTopCard(
-                isAccessibilityEnabled = isServiceRunningInSystem,
-                isOverlayEnabled = isOverlayEnabled,
-                isBatteryUnrestricted = isBatteryUnrestricted,
-                onFixPriority = {
-                    when {
-                        !isServiceRunningInSystem -> launchAccessibilitySettingsWithGuideFallback()
-                        !isOverlayEnabled -> PermissionUtils.openOverlaySettings(context)
-                        else -> PermissionUtils.openBatteryOptimizationSettings(context)
+        val missingPermissionsCount = listOf(
+            isServiceRunningInSystem,
+            isOverlayEnabled,
+            isBatteryUnrestricted
+        ).count { !it }
+        if (missingPermissionsCount > 0) {
+            val hapticsTop = androidx.compose.ui.platform.LocalHapticFeedback.current
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = AmberAccent.copy(alpha = 0.14f),
+                border = BorderStroke(1.dp, AmberAccent.copy(alpha = 0.55f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 50.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .clickable {
+                        hapticsTop.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
+                        when {
+                            !isServiceRunningInSystem -> launchAccessibilitySettingsWithGuideFallback()
+                            !isOverlayEnabled -> PermissionUtils.openOverlaySettings(context)
+                            else -> PermissionUtils.openBatteryOptimizationSettings(context)
+                        }
                     }
-                },
-                onOpenRestrictedGuide = onOpenRestrictedSettingsGuide
-            )
-        } else {
-            AutonomousHealthTopCard(
-                onClick = { showAllPermissionsChecklist = !showAllPermissionsChecklist }
-            )
+                    .testTag("home_permission_health_pill")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Security,
+                            contentDescription = "Permission Needed",
+                            tint = AmberAccent,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = if (missingPermissionsCount == 1) {
+                                "Fix 1 Permission →"
+                            } else {
+                                "Fix $missingPermissionsCount Permissions →"
+                            },
+                            style = MaterialTheme.typography.titleSmall.copy(
+                                fontWeight = FontWeight.ExtraBold,
+                                color = AmberAccent
+                            ),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Text(
+                        text = when {
+                            !isServiceRunningInSystem -> "Accessibility"
+                            !isOverlayEnabled -> "Overlay"
+                            else -> "Battery"
+                        },
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        ),
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+            }
         }
 
         val activePendingUtr = when (val pv = pendingVerificationState) {
@@ -424,9 +478,20 @@ fun HomeScreen(
         // SHIFT TELEMETRY KPI STRIP
         // =========================================================================================
         CockpitSectionHeader(
-            title = "SHIFT TELEMETRY",
-            subtitle = "Recorded ride decisions & estimated earnings"
+            title = "LIVE SHIFT STRIP",
+            subtitle = "Real-time riding HUD metrics"
         )
+
+        val avgFareText = remember(acceptedEarningsInr, acceptedOrdersCount) {
+            if (acceptedOrdersCount > 0) "₹${acceptedEarningsInr / acceptedOrdersCount}" else "--"
+        }
+        val botSpeedMsText = remember(isProMode, hasAutoClickFast, settingsState.clickDelayMs) {
+            if (isProMode || hasAutoClickFast) {
+                "${settingsState.clickDelayMs.coerceIn(300L, 800L)}ms"
+            } else {
+                "${settingsState.clickDelayMs.coerceIn(1000L, 2000L)}ms"
+            }
+        }
 
         Row(
             modifier = Modifier
@@ -435,27 +500,27 @@ fun HomeScreen(
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             CockpitKpiTile(
-                label = "Accepted ₹",
-                value = "₹$acceptedEarningsInr",
-                subtitle = "$acceptedOrdersCount rides",
-                accentColor = PrimaryEmerald,
+                label = "Today Accepted",
+                value = "$acceptedOrdersCount",
+                subtitle = "$rejectedOrdersCount skipped",
+                accentColor = MaterialTheme.colorScheme.primary,
+                icon = Icons.Default.CheckCircle,
+                modifier = Modifier.weight(1f)
+            )
+            CockpitKpiTile(
+                label = "Avg Fare",
+                value = avgFareText,
+                subtitle = "Total ₹$acceptedEarningsInr",
+                accentColor = MaterialTheme.colorScheme.secondary,
                 icon = Icons.Default.TrendingUp,
                 modifier = Modifier.weight(1f)
             )
             CockpitKpiTile(
-                label = "Scanned",
-                value = "$totalOrdersCount",
-                subtitle = "$rejectedOrdersCount skipped",
+                label = "Bot Speed",
+                value = botSpeedMsText,
+                subtitle = if (isProMode || hasAutoClickFast) "Pro Mode" else "Free Mode",
                 accentColor = BlueAccent,
-                icon = Icons.Default.Assessment,
-                modifier = Modifier.weight(1f)
-            )
-            CockpitKpiTile(
-                label = "Accept Rate",
-                value = if (totalOrdersCount > 0) "$acceptRatePct%" else "--",
-                subtitle = settingsState.lastAcceptedFare?.takeIf { it > 0 }?.let { "Last ₹${it.toInt()}" } ?: "No rides yet",
-                accentColor = AmberBright,
-                icon = Icons.Default.FlashOn,
+                icon = Icons.Default.Speed,
                 modifier = Modifier.weight(1f)
             )
         }
@@ -485,11 +550,17 @@ fun HomeScreen(
         // 1-TAP STRATEGY PRESETS
         // =========================================================================================
         CockpitSectionHeader(
-            title = "1-TAP STRATEGY PRESETS",
-            subtitle = "Switch ride strategy instantly on road",
+            title = "1-TAP SMART PRESETS",
+            subtitle = "Ek thumb se strategy badlein",
             actionLabel = "Filters",
             onAction = onNavigateToFilters
         )
+
+        val isShortCitySelected = settingsState.isMaxDropDistanceEnabled && settingsState.maxDropDistance <= 4.5f &&
+            settingsState.isMaxPickupDistanceEnabled && settingsState.maxPickupDistance <= 1.2f
+        val isHighFareSelected = settingsState.isMinFareEnabled && settingsState.minFare >= 95f
+        val isNoLongPickupSelected = settingsState.isMaxPickupDistanceEnabled && settingsState.maxPickupDistance <= 2.0f &&
+            !isShortCitySelected && !isHighFareSelected
 
         Row(
             modifier = Modifier
@@ -499,35 +570,50 @@ fun HomeScreen(
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             CockpitPresetChip(
-                title = "Safe Balanced",
-                subtitle = "Balanced Rules",
-                icon = Icons.Default.Security,
-                isSelected = activeSmartMode == AppSettings.SmartMode.SAFE,
-                accentColor = PrimaryEmerald,
+                title = "Short City",
+                subtitle = "Drop ≤ 4km",
+                icon = Icons.Default.DirectionsCar,
+                isSelected = isShortCitySelected,
+                accentColor = MaterialTheme.colorScheme.primary,
                 onClick = {
-                    val result = viewModel.applySmartMode(AppSettings.SmartMode.SAFE)
-                    Toast.makeText(context, "Safe Mode chalu kiya (${result.appliedCount} rules set)", Toast.LENGTH_SHORT).show()
+                    val ok = viewModel.applyPreset("short")
+                    if (!ok) {
+                        val result = viewModel.applySmartMode(AppSettings.SmartMode.SAFE)
+                        Toast.makeText(context, "Short City (${result.appliedCount} rules set)", Toast.LENGTH_SHORT).show()
+                    } else {
+                        Toast.makeText(context, "Short City preset ON", Toast.LENGTH_SHORT).show()
+                    }
                 }
             )
             CockpitPresetChip(
-                title = "Zyada Kamai",
-                subtitle = "High Fare Only",
+                title = "High Fare Only",
+                subtitle = "₹100+ Rides",
                 icon = Icons.Default.TrendingUp,
-                isSelected = activeSmartMode == AppSettings.SmartMode.ZYADA_KAMAI,
-                accentColor = AmberBright,
+                isSelected = isHighFareSelected,
+                accentColor = MaterialTheme.colorScheme.secondary,
                 onClick = {
-                    val result = viewModel.applySmartMode(AppSettings.SmartMode.ZYADA_KAMAI)
-                    Toast.makeText(context, "Zyada Kamai chalu kiya (${result.appliedCount} rules set)", Toast.LENGTH_SHORT).show()
+                    val ok = viewModel.applyPreset("high")
+                    if (!ok) {
+                        val result = viewModel.applySmartMode(AppSettings.SmartMode.ZYADA_KAMAI)
+                        Toast.makeText(context, "High Fare Only (${result.appliedCount} rules set)", Toast.LENGTH_SHORT).show()
+                    } else {
+                        Toast.makeText(context, "High Fare Only preset ON", Toast.LENGTH_SHORT).show()
+                    }
                 }
             )
             CockpitPresetChip(
-                title = "Custom Rules",
-                subtitle = "Driver Tuned",
-                icon = Icons.Default.Tune,
-                isSelected = activeSmartMode == AppSettings.SmartMode.CUSTOM,
+                title = "No Long Pickup",
+                subtitle = "Pickup ≤ 1.5km",
+                icon = Icons.Default.Speed,
+                isSelected = isNoLongPickupSelected,
                 accentColor = BlueAccent,
                 onClick = {
-                    onNavigateToFilters()
+                    val ok = viewModel.applyPreset("peak")
+                    if (!ok) {
+                        onNavigateToFilters()
+                    } else {
+                        Toast.makeText(context, "No Long Pickup preset ON", Toast.LENGTH_SHORT).show()
+                    }
                 }
             )
         }
@@ -967,24 +1053,24 @@ private fun MasterToggleCard(
     onLaunchRapido: () -> Unit
 ) {
     val context = LocalContext.current
-    val activeColor = PrimaryEmerald
-    val pausedColor = AmberBright
+    val activeColor = MaterialTheme.colorScheme.primary
+    val pausedColor = MaterialTheme.colorScheme.secondary
     val disabledColor = ErrorLight
 
     val cardBgColor by animateColorAsState(
         targetValue = when {
-            !isServiceRunningInSystem -> Color(0xFF231318)
-            isAutoAcceptEnabled -> Color(0xFF0D2620)
-            else -> Color(0xFF211B11)
+            !isServiceRunningInSystem -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f)
+            isAutoAcceptEnabled -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+            else -> MaterialTheme.colorScheme.surface
         },
         label = "cardBgColor"
     )
 
     val borderColor by animateColorAsState(
         targetValue = when {
-            !isServiceRunningInSystem -> disabledColor.copy(alpha = 0.65f)
-            isAutoAcceptEnabled -> activeColor.copy(alpha = 0.75f)
-            else -> pausedColor.copy(alpha = 0.65f)
+            !isServiceRunningInSystem -> disabledColor.copy(alpha = 0.5f)
+            isAutoAcceptEnabled -> activeColor.copy(alpha = 0.65f)
+            else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
         },
         label = "borderColor"
     )
@@ -1222,36 +1308,46 @@ private fun MasterToggleCard(
                 }
             }
 
-            // Primary Action Row: Start/Pause Engine + Open Rapido Captain
+            // Primary Action Row: Hero 64dp 1-Tap Power Control Pill + Open Rapido Captain
+            val hapticsHero = androidx.compose.ui.platform.LocalHapticFeedback.current
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Button(
                     onClick = {
+                        hapticsHero.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
                         if (!isServiceRunningInSystem) onFixService() else onToggle()
                     },
-                    shape = RoundedCornerShape(14.dp),
+                    shape = RoundedCornerShape(999.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = when {
                             !isServiceRunningInSystem -> disabledColor
-                            isAutoAcceptEnabled -> DarkElevatedSurface
-                            else -> activeColor
+                            isAutoAcceptEnabled -> activeColor
+                            else -> MaterialTheme.colorScheme.surfaceVariant
                         },
                         contentColor = when {
                             !isServiceRunningInSystem -> Color.White
-                            isAutoAcceptEnabled -> MaterialTheme.colorScheme.onSurface
-                            else -> Color.Black
+                            isAutoAcceptEnabled -> Color.Black
+                            else -> MaterialTheme.colorScheme.onSurface
                         }
                     ),
-                    border = if (isServiceRunningInSystem && isAutoAcceptEnabled) {
-                        BorderStroke(1.dp, SurfaceStroke)
+                    border = if (isServiceRunningInSystem && !isAutoAcceptEnabled) {
+                        BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
                     } else null,
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
+                    contentPadding = PaddingValues(horizontal = 18.dp, vertical = 14.dp),
+                    elevation = ButtonDefaults.buttonElevation(
+                        defaultElevation = if (isAutoAcceptEnabled && isServiceRunningInSystem) 6.dp else 0.dp
+                    ),
                     modifier = Modifier
-                        .weight(1.35f)
-                        .heightIn(min = 52.dp)
+                        .weight(1.45f)
+                        .heightIn(min = 64.dp)
+                        .graphicsLayer {
+                            val s = if (isAutomationActive) pulseScaleProvider() else 1f
+                            scaleX = s
+                            scaleY = s
+                        }
                         .testTag("master_toggle_action_button")
                 ) {
                     Icon(
@@ -1261,18 +1357,22 @@ private fun MasterToggleCard(
                             else -> Icons.Default.PlayArrow
                         },
                         contentDescription = null,
-                        modifier = Modifier.size(20.dp)
+                        modifier = Modifier.size(24.dp)
                     )
-                    Spacer(modifier = Modifier.width(6.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
                     Text(
                         text = when {
-                            !isServiceRunningInSystem -> "Fix Permission"
-                            isAutoAcceptEnabled -> "Pause Engine"
-                            else -> "START ENGINE"
+                            !isServiceRunningInSystem -> "FIX PERMISSION"
+                            isAutoAcceptEnabled -> "LIVE • TAP TO PAUSE"
+                            else -> "START • ON"
                         },
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.ExtraBold)
+                        style = MaterialTheme.typography.titleSmall.copy(
+                            fontFamily = com.example.ui.theme.OutfitFontFamily,
+                            fontWeight = FontWeight.Black,
+                            letterSpacing = 0.4.sp
+                        )
                     )
                 }
 

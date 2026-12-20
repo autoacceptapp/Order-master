@@ -807,6 +807,7 @@ open class RapidoAccessibilityService : AccessibilityService() {
             info.feedbackType = AccessibilityServiceInfo.FEEDBACK_GENERIC
             info.notificationTimeout = 50L
             info.flags = AccessibilityServiceInfo.DEFAULT or
+                    AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS or
                     AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS or
                     AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
             serviceInfo = info
@@ -2660,12 +2661,14 @@ open class RapidoAccessibilityService : AccessibilityService() {
             } else null
 
         try {
-            val isPro = PassManager.isAccessGranted(this) || LicenseManager.hasAnyAutoAcceptCapability()
+            val isPro = PassManager.isAccessGranted(this)
             val hasAuthoritativeViewId = clickable != null && !clickable.viewIdResourceName.isNullOrBlank()
             val adaptiveGesturePreferred = isPro || (AppSettings.isAdaptiveClickEnabled(this) &&
                 SmartOptimizationEngine.shouldPreferDirectGesture(isAdaptiveEnabled = true))
 
-            if (clickable != null && !(hasAuthoritativeViewId && adaptiveGesturePreferred)) {
+            // Always try native ACTION_CLICK on the clickable node first (reliable on lock screen,
+            // HyperOS/MIUI, and full-screen Rapido overlays where dispatchGesture can silently miss).
+            if (clickable != null) {
                 lastClickAttemptStrategy = if (hasAuthoritativeViewId) {
                     ClickAttemptStrategy.ACTION_CLICK
                 } else {
@@ -2674,10 +2677,8 @@ open class RapidoAccessibilityService : AccessibilityService() {
                 clicked = clickable.performAction(AccessibilityNodeInfo.ACTION_CLICK)
                 Log.i(
                     TAG,
-                    "executeCardAcceptClick: fresh in-bounds ACTION_CLICK success=$clicked (hasAuthoritativeViewId=$hasAuthoritativeViewId)"
+                    "executeCardAcceptClick: fresh in-bounds ACTION_CLICK success=$clicked (hasAuthoritativeViewId=$hasAuthoritativeViewId, isPro=$isPro)"
                 )
-            } else if (clickable != null && hasAuthoritativeViewId && adaptiveGesturePreferred) {
-                Log.i(TAG, "SmartOptimizationEngine: Direct fast gesture learned/preferred on this device, bypassing slow ACTION_CLICK")
             } else {
                 Log.i(TAG, "executeCardAcceptClick: no clickable button widget found within button size constraints")
             }
@@ -2737,10 +2738,7 @@ open class RapidoAccessibilityService : AccessibilityService() {
                 if (safeChildAccept != null) {
                     recycleNode(safeChildAccept)
                 }
-            } else if (hasAuthoritativeViewId && adaptiveGesturePreferred && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                lastClickAttemptStrategy = ClickAttemptStrategy.COORDINATE_TAP
-                clicked = executeAutoAcceptGesture(targetNode)
-            } else if (clicked && !adaptiveGesturePreferred) {
+            } else if (clicked) {
                 val verificationDelay = if (isPro) 50L else 450L
                 delay(verificationDelay)
                 val postClickWindows = getAllRootWindows()
@@ -3030,9 +3028,7 @@ open class RapidoAccessibilityService : AccessibilityService() {
                         } else null
 
                     try {
-                        val isPro = PassManager.isAccessGranted(this) || LicenseManager.hasAnyAutoAcceptCapability()
-                        val adaptiveGesturePreferred = isPro || (AppSettings.isAdaptiveClickEnabled(this) &&
-                            SmartOptimizationEngine.shouldPreferDirectGesture(isAdaptiveEnabled = true))
+                        val isPro = PassManager.isAccessGranted(this)
                         val hasRetainedAuthoritativeViewId =
                             clickableTarget != null && !clickableTarget.viewIdResourceName.isNullOrBlank()
                         if (clickableTarget != null) {
@@ -3044,7 +3040,7 @@ open class RapidoAccessibilityService : AccessibilityService() {
                             clicked = clickableTarget.performAction(AccessibilityNodeInfo.ACTION_CLICK)
                             Log.i(
                                 TAG,
-                                "executeCardAcceptClick: fallback retainedAcceptNode click success=$clicked (hasAuthoritativeViewId=$hasRetainedAuthoritativeViewId)"
+                                "executeCardAcceptClick: fallback retainedAcceptNode click success=$clicked (hasAuthoritativeViewId=$hasRetainedAuthoritativeViewId, isPro=$isPro)"
                             )
                         }
                         if (clickableTarget == null || !hasRetainedAuthoritativeViewId) {
@@ -3058,7 +3054,7 @@ open class RapidoAccessibilityService : AccessibilityService() {
                                 val gestureDispatched = executeAutoAcceptGesture(gestureNode, randomComposeTapDurationMs())
                                 clicked = gestureDispatched || clicked
                             }
-                        } else if (clicked && !adaptiveGesturePreferred) {
+                        } else if (clicked) {
                             val verificationDelay = if (isPro) 50L else 450L
                             delay(verificationDelay)
                             val postClickWindows = getAllRootWindows()
@@ -3388,15 +3384,15 @@ open class RapidoAccessibilityService : AccessibilityService() {
                         Log.w(TAG, "verifyAcceptanceTransition: target card disappeared cleanly while other cards remain.")
                         return@withContext AcceptanceState.REJECTED_OR_TAKEN
                     } else {
-                        Log.i(TAG, "verifyAcceptanceTransition: target card disappeared cleanly after click without rejection. Order accepted!")
-                        return@withContext AcceptanceState.CONFIRMED_ACCEPTED
+                        Log.w(TAG, "verifyAcceptanceTransition: target card disappeared without OTP/Start Ride/Navigate indicator. Marking STALLED_OR_TIMED_OUT to avoid false accept log.")
+                        return@withContext AcceptanceState.STALLED_OR_TIMED_OUT
                     }
                 }
             } else {
                 val stillHasOffer = hasActiveRideOfferOnScreen(finalWindows)
                 if (!stillHasOffer) {
-                    Log.i(TAG, "verifyAcceptanceTransition: offer card disappeared cleanly without rejection. Order accepted!")
-                    return@withContext AcceptanceState.CONFIRMED_ACCEPTED
+                    Log.w(TAG, "verifyAcceptanceTransition: offer card disappeared without OTP/Start Ride/Navigate indicator. Marking STALLED_OR_TIMED_OUT to avoid false accept log.")
+                    return@withContext AcceptanceState.STALLED_OR_TIMED_OUT
                 }
             }
         } finally {
