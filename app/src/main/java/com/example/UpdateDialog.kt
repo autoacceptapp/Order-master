@@ -107,8 +107,9 @@ fun UpdateDialog(
 
     // Auto-prompt installation once the APK is ready
     LaunchedEffect(downloadState) {
-        if (downloadState is DownloadState.ReadyToInstall) {
-            val file = (downloadState as DownloadState.ReadyToInstall).apkFile
+        val currentDownloadState = downloadState
+        if (currentDownloadState is DownloadState.ReadyToInstall) {
+            val file = currentDownloadState.apkFile
             if (ApkDownloader.canRequestPackageInstalls(context)) {
                 ApkDownloader.tryAutoPromptInstall(context, file)
             } else {

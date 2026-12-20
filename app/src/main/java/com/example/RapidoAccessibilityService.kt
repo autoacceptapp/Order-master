@@ -2254,14 +2254,19 @@ open class RapidoAccessibilityService : AccessibilityService() {
                 expandNode.getBoundsInScreen(bounds)
                 if (!bounds.isEmpty && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
                     lastMoreOrdersExpandTime = nowElapsed
-                    val cx = bounds.centerX().toFloat()
-                    val cy = bounds.centerY().toFloat()
+                    val (screenW, screenH) = getScreenDimensionsPx()
+                    val cx = bounds.centerX().toFloat().coerceIn(0f, (screenW - 1f).coerceAtLeast(0f))
+                    val cy = bounds.centerY().toFloat().coerceIn(0f, (screenH - 1f).coerceAtLeast(0f))
                     serviceScope.launch(Dispatchers.Main) {
-                        val path = Path().apply { moveTo(cx, cy) }
-                        val gesture = GestureDescription.Builder()
-                            .addStroke(GestureDescription.StrokeDescription(path, 0L, 60L))
-                            .build()
-                        dispatchGesture(gesture, null, null)
+                        runCatching {
+                            val path = Path().apply { moveTo(cx, cy) }
+                            val gesture = GestureDescription.Builder()
+                                .addStroke(GestureDescription.StrokeDescription(path, 0L, 60L))
+                                .build()
+                            dispatchGesture(gesture, null, null)
+                        }.onFailure { err ->
+                            Log.w(TAG, "dispatchGesture failed on 'See more orders': ${err.message}")
+                        }
                     }
                     AppSettings.addLog(
                         title = "Expanded More Orders",
@@ -3119,10 +3124,6 @@ open class RapidoAccessibilityService : AccessibilityService() {
 
             val adaptiveEnabled = AppSettings.isAdaptiveClickEnabled(this)
             if (clicked) {
-                val immediateFare = offer.totalFare ?: evaluation.totalCurrency ?: 0.0
-                if (immediateFare > 0.0) {
-                    AppSettings.updateLastAcceptedFare(this, immediateFare)
-                }
                 broadcastLog("Accept clicked. Verifying order confirmation with Rapido...")
                 val result = verifyAcceptanceTransition(offer, evaluation, liveCardBounds)
                 SmartOptimizationEngine.recordClickAttempt(

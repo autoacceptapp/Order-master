@@ -306,8 +306,8 @@ class MainActivity : ComponentActivity() {
                         }
 
                         isUpdateDialogVisible && updateState is UpdateResult.UpdateAvailable -> {
-                            val updateInfo = updateState as UpdateResult.UpdateAvailable
-                            UpdateDialog(
+                            (updateState as? UpdateResult.UpdateAvailable)?.let { updateInfo ->
+                                UpdateDialog(
                                 updateInfo = updateInfo,
                                 onDismissRequest = {
                                     GitHubUpdateManager.dismissDialog()
@@ -319,6 +319,7 @@ class MainActivity : ComponentActivity() {
                                     GitHubUpdateManager.ignoreVersion(applicationContext, versionTag)
                                 }
                             )
+                            }
                         }
 
                         !areNotificationsEnabled && !isNotificationWarningDismissed && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> {

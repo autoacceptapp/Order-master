@@ -303,23 +303,23 @@ fun PaymentVerificationScreen(
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
 
+            val currentUiState = uiState
+
             // 1. Success Banner / Card (if already verified successfully)
-            if (uiState is PaymentVerificationState.Success) {
-                val success = uiState as PaymentVerificationState.Success
+            if (currentUiState is PaymentVerificationState.Success) {
                 item {
                     VerificationSuccessCard(
-                        successState = success,
+                        successState = currentUiState,
                         onContinue = onVerificationSuccess
                     )
                 }
             }
 
             // 2. Real-time Pending Banner (Scenario B)
-            if (uiState is PaymentVerificationState.Pending) {
-                val pending = uiState as PaymentVerificationState.Pending
+            if (currentUiState is PaymentVerificationState.Pending) {
                 item {
                     PendingVerificationBanner(
-                        pendingState = pending,
+                        pendingState = currentUiState,
                         onRecheck = { viewModel.recheckPendingStatus(context) },
                         onCancel = { viewModel.cancelPending(context) },
                         onTimeoutReached = { viewModel.onPendingTimeoutReached(context) }
@@ -328,11 +328,10 @@ fun PaymentVerificationScreen(
             }
 
             // 2b. Delayed-SMS Self-Healing Background Review Card
-            if (uiState is PaymentVerificationState.PendingBackgroundReview) {
-                val bgState = uiState as PaymentVerificationState.PendingBackgroundReview
+            if (currentUiState is PaymentVerificationState.PendingBackgroundReview) {
                 item {
                     PendingBackgroundReviewCard(
-                        state = bgState,
+                        state = currentUiState,
                         onCheckStatus = { viewModel.recheckPendingStatus(context) },
                         onChangeUtr = { viewModel.cancelPending(context) }
                     )
@@ -340,11 +339,10 @@ fun PaymentVerificationScreen(
             }
 
             // 3. Error Banner (if error occurred)
-            if (uiState is PaymentVerificationState.Error) {
-                val err = uiState as PaymentVerificationState.Error
+            if (currentUiState is PaymentVerificationState.Error) {
                 item {
                     VerificationErrorCard(
-                        errorState = err,
+                        errorState = currentUiState,
                         onRetry = { viewModel.submitVerification(context) },
                         onDismiss = { viewModel.resetState() }
                     )

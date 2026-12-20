@@ -262,7 +262,6 @@ fun OrderMasterApp(
             var showGoogleSignInSheet by remember { mutableStateOf(false) }
             var showTutorialGuide by remember { mutableStateOf(false) }
             var tutorialInitialStep by remember { mutableIntStateOf(0) }
-            var showTopBarMenu by remember { mutableStateOf(false) }
 
             // Mandatory Authentication: sheet is strictly forced whenever user is not logged in
             val shouldShowAuthSheet = !userAuthState.isLoggedIn || showGoogleSignInSheet

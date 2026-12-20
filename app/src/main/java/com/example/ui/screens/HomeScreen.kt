@@ -485,8 +485,8 @@ fun HomeScreen(
         val avgFareText = remember(acceptedEarningsInr, acceptedOrdersCount) {
             if (acceptedOrdersCount > 0) "₹${acceptedEarningsInr / acceptedOrdersCount}" else "--"
         }
-        val botSpeedMsText = remember(isProMode, hasAutoClickFast, settingsState.clickDelayMs) {
-            if (isProMode || hasAutoClickFast) {
+        val botSpeedMsText = remember(isProMode, settingsState.clickDelayMs) {
+            if (isProMode) {
                 "${settingsState.clickDelayMs.coerceIn(300L, 800L)}ms"
             } else {
                 "${settingsState.clickDelayMs.coerceIn(1000L, 2000L)}ms"
@@ -518,7 +518,7 @@ fun HomeScreen(
             CockpitKpiTile(
                 label = "Bot Speed",
                 value = botSpeedMsText,
-                subtitle = if (isProMode || hasAutoClickFast) "Pro Mode" else "Free Mode",
+                subtitle = if (isProMode) "Pro Mode" else "Free Mode",
                 accentColor = BlueAccent,
                 icon = Icons.Default.Speed,
                 modifier = Modifier.weight(1f)
