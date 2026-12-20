@@ -165,7 +165,7 @@ class FloatingOverlayService : Service() {
             val endedAt = lastUntouchableEndedElapsedMs
             if (endedAt <= 0L) return false
             val sinceEnd = safeElapsedRealtime() - endedAt
-            return sinceEnd in 0L..250L
+            return sinceEnd in 0L..60L
         }
 
         private val untouchableSafetyResetRunnable = Runnable {

@@ -1425,6 +1425,7 @@ class AuditRegressionTest {
             val deadlineMs = System.currentTimeMillis() + 2_000L
             var snapshot = RapidoAccessibilityService.getLastSanitizedUiSnapshotJson()
             while (snapshot == null && System.currentTimeMillis() < deadlineMs) {
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
                 Thread.sleep(20L)
                 snapshot = RapidoAccessibilityService.getLastSanitizedUiSnapshotJson()
             }
