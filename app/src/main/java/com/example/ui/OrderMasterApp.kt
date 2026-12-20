@@ -110,12 +110,8 @@ import com.example.ui.screens.ProfileScreen
 import com.example.ui.screens.ReferAndEarnScreen
 import com.example.ui.screens.SubscriptionScreen
 import com.example.ui.theme.AmberAccent
-import com.example.ui.theme.DarkBackground
-import com.example.ui.theme.DarkElevatedSurface
-import com.example.ui.theme.DarkSurface
 import com.example.ui.theme.IndigoAccent
 import com.example.ui.theme.PrimaryEmerald
-import com.example.ui.theme.SurfaceStroke
 import com.example.ui.theme.TextSecondary
 
 sealed class Screen(val route: String, val title: String) {
@@ -183,7 +179,7 @@ fun OrderMasterApp(
                 ) {
                     Surface(
                         shape = RoundedCornerShape(26.dp),
-                        color = DarkElevatedSurface,
+                        color = MaterialTheme.colorScheme.surfaceVariant,
                         border = BorderStroke(1.5.dp, PrimaryEmerald.copy(alpha = 0.45f)),
                         shadowElevation = 10.dp,
                         modifier = Modifier.size(96.dp)

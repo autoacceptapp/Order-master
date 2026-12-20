@@ -136,9 +136,7 @@ import com.example.data.PaymentVerificationState
 import com.example.ui.components.CockpitSectionHeader
 import com.example.ui.theme.AmberAccent
 import com.example.ui.theme.AmberBright
-import com.example.ui.theme.DarkSurface
 import com.example.ui.theme.PrimaryEmerald
-import com.example.ui.theme.SurfaceStroke
 
 /**
  * PaymentVerificationScreen
@@ -651,9 +649,9 @@ private fun MerchantPaymentQrCard(
             .testTag("merchant_payment_card"),
         shape = RoundedCornerShape(22.dp),
         colors = CardDefaults.cardColors(
-            containerColor = DarkSurface
+            containerColor = MaterialTheme.colorScheme.surface
         ),
-        border = BorderStroke(1.dp, SurfaceStroke),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
     ) {
         Column(
@@ -911,9 +909,9 @@ private fun UtrInputCard(
             .testTag("utr_input_card"),
         shape = RoundedCornerShape(22.dp),
         colors = CardDefaults.cardColors(
-            containerColor = DarkSurface
+            containerColor = MaterialTheme.colorScheme.surface
         ),
-        border = BorderStroke(1.dp, SurfaceStroke),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
     ) {
         Column(

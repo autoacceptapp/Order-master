@@ -121,13 +121,9 @@ import com.example.ui.components.AppTutorialGuideDialog
 import com.example.ui.components.AppGuideBannerCard
 import com.example.ui.theme.AmberBright
 import com.example.ui.theme.BlueAccent
-import com.example.ui.theme.CardGlassSurface
-import com.example.ui.theme.DarkElevatedSurface
-import com.example.ui.theme.DarkSurface
 import com.example.ui.theme.ErrorLight
 import com.example.ui.theme.PrimaryEmerald
 import com.example.ui.theme.SuccessBright
-import com.example.ui.theme.SurfaceStroke
 import java.util.Locale
 import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
@@ -442,11 +438,11 @@ fun FilterSettingsScreen(
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     val tabs = listOf(
-                        Triple(0, "Fare", 3),
-                        Triple(1, "Distance", 6),
-                        Triple(2, "Areas", 9)
+                        0 to "Fare",
+                        1 to "Distance",
+                        2 to "Areas"
                     )
-                    tabs.forEach { (idx, label, targetIndex) ->
+                    tabs.forEach { (idx, label) ->
                         val active = selectedFilterTab == idx
                         Box(
                             modifier = Modifier
@@ -463,7 +459,7 @@ fun FilterSettingsScreen(
                                     )
                                     selectedFilterTab = idx
                                     filterScrollScope.launch {
-                                        filterListState.animateScrollToItem(targetIndex)
+                                        filterListState.scrollToItem(0)
                                     }
                                 }
                                 .testTag("filter_tab_${label.lowercase(Locale.ROOT)}"),
@@ -474,7 +470,7 @@ fun FilterSettingsScreen(
                                 style = MaterialTheme.typography.labelLarge.copy(
                                     fontFamily = com.example.ui.theme.OutfitFontFamily,
                                     fontWeight = if (active) FontWeight.Black else FontWeight.SemiBold,
-                                    color = if (active) Color.Black else MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
                                 ),
                                 maxLines = 1,
                                 softWrap = false
@@ -485,12 +481,12 @@ fun FilterSettingsScreen(
             }
 
             Surface(
-                shape = RoundedCornerShape(12.dp),
+                shape = RoundedCornerShape(14.dp),
                 color = MaterialTheme.colorScheme.primary.copy(alpha = 0.10f),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    modifier = Modifier.padding(start = 12.dp, end = 2.dp, top = 2.dp, bottom = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
@@ -507,8 +503,31 @@ fun FilterSettingsScreen(
                             fontWeight = FontWeight.SemiBold
                         ),
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
                     )
+                    IconButton(
+                        onClick = { viewModel.speakFilterExplanation(plainSummaryText) },
+                        modifier = Modifier.size(48.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.VolumeUp,
+                            contentDescription = filterCopy.listenButtonLabel,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    IconButton(
+                        onClick = { showTutorialDialog = true },
+                        modifier = Modifier.size(48.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Info,
+                            contentDescription = "Open filter guide",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
                 }
             }
         }
@@ -521,25 +540,8 @@ fun FilterSettingsScreen(
                 .testTag("filter_settings_list"),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // Live Plain-Language "Active Rules Snapshot" Summary Card
-            item {
-                PlainLanguageSummaryCard(
-                    heading = filterCopy.summaryHeading,
-                    summaryText = plainSummaryText,
-                    settingsState = settingsState,
-                    onSpeak = { viewModel.speakFilterExplanation(plainSummaryText) },
-                    speakLabel = filterCopy.listenButtonLabel
-                )
-            }
-
-            // Interactive Tutorial & Filter Training Guide Banner
-            item {
-                AppGuideBannerCard(
-                    onOpenGuide = { showTutorialDialog = true }
-                )
-            }
-
-            // Operating Mode Status Banner
+            // Operating Mode Status Banner (shown on Fare tab when in Free Mode)
+            if (selectedFilterTab == 0 && !isProMode) {
             item {
                 Surface(
                     shape = RoundedCornerShape(18.dp),
@@ -656,10 +658,12 @@ fun FilterSettingsScreen(
                     }
                 }
             }
+            }
 
+            if (selectedFilterTab == 0) {
             item {
                 CockpitSectionHeader(
-                    title = "FARE & DISTANCE RULES",
+                    title = "FARE RULES",
                     modifier = Modifier.padding(top = 2.dp)
                 )
             }
@@ -732,10 +736,18 @@ fun FilterSettingsScreen(
                     pointsPerHour = maxFareRate
                 )
             }
+            }
 
             // =========================================================================================
             // 3. MAXIMUM PICKUP DISTANCE FILTER (0.0 km to 15.0 km)
             // =========================================================================================
+            if (selectedFilterTab == 1) {
+            item {
+                CockpitSectionHeader(
+                    title = "DISTANCE LIMITS",
+                    modifier = Modifier.padding(top = 2.dp)
+                )
+            }
             item {
                 FilterCard(
                     title = filterCopy.pickupTitle,
@@ -921,10 +933,12 @@ fun FilterSettingsScreen(
                     }
                 }
             }
+            }
 
             // =========================================================================================
             // 5. MINIMUM RATE PER-KM FILTER (₹/km)
             // =========================================================================================
+            if (selectedFilterTab == 0) {
             item {
                 FilterCard(
                     title = filterCopy.minRateTitle,
@@ -1014,11 +1028,13 @@ fun FilterSettingsScreen(
                     }
                 }
             }
+            }
 
+            if (selectedFilterTab == 2) {
             item {
                 CockpitSectionHeader(
-                    title = "AREA, VOICE & AUTOMATION",
-                    modifier = Modifier.padding(top = 4.dp)
+                    title = "AREA, VOICE & ENGINE",
+                    modifier = Modifier.padding(top = 2.dp)
                 )
             }
 
@@ -1392,16 +1408,16 @@ fun FilterSettingsScreen(
                     shape = RoundedCornerShape(20.dp),
                     colors = CardDefaults.cardColors(
                         containerColor = if (settingsState.isAutoClickEnabled && autoClickSwitchEnabled)
-                            DarkSurface
+                            MaterialTheme.colorScheme.surface
                         else
-                            CardGlassSurface.copy(alpha = 0.72f)
+                            MaterialTheme.colorScheme.surfaceContainerLow
                     ),
                     border = BorderStroke(
                         1.dp,
                         if (settingsState.isAutoClickEnabled && autoClickSwitchEnabled)
                             PrimaryEmerald.copy(alpha = 0.5f)
                         else
-                            SurfaceStroke.copy(alpha = 0.65f)
+                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)
                     )
                 ) {
                     Column(
@@ -1619,8 +1635,8 @@ fun FilterSettingsScreen(
                         // Last Accepted Ride Price indicator
                         Surface(
                             shape = RoundedCornerShape(12.dp),
-                            color = DarkElevatedSurface,
-                            border = BorderStroke(1.dp, SurfaceStroke.copy(alpha = 0.7f)),
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Row(
@@ -1661,7 +1677,7 @@ fun FilterSettingsScreen(
                         .fillMaxWidth()
                         .testTag("smart_multi_order_settings_card"),
                     shape = RoundedCornerShape(20.dp),
-                    colors = CardDefaults.cardColors(containerColor = DarkSurface),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                     border = BorderStroke(1.dp, PrimaryEmerald.copy(alpha = 0.4f))
                 ) {
                     Column(
@@ -1725,10 +1741,10 @@ fun FilterSettingsScreen(
                                         color = if (isSelected)
                                             PrimaryEmerald.copy(alpha = 0.18f)
                                         else
-                                            DarkElevatedSurface,
+                                            MaterialTheme.colorScheme.surfaceVariant,
                                         border = BorderStroke(
                                             1.dp,
-                                            if (isSelected) PrimaryEmerald else SurfaceStroke
+                                            if (isSelected) PrimaryEmerald else MaterialTheme.colorScheme.outlineVariant
                                         ),
                                         modifier = Modifier
                                             .minimumInteractiveComponentSize()
@@ -1873,6 +1889,7 @@ fun FilterSettingsScreen(
                     )
                 }
             }
+            }
 
             item {
                 Spacer(modifier = Modifier.height(12.dp))
@@ -1931,16 +1948,16 @@ private fun FilterCard(
         shape = RoundedCornerShape(20.dp),
         colors = CardDefaults.cardColors(
             containerColor = if (isEnabled && effectivelyUnlocked)
-                DarkSurface
+                MaterialTheme.colorScheme.surface
             else
-                CardGlassSurface.copy(alpha = 0.72f)
+                MaterialTheme.colorScheme.surfaceContainerLow
         ),
         border = BorderStroke(
             1.dp,
             if (isEnabled && effectivelyUnlocked)
                 PrimaryEmerald.copy(alpha = 0.45f)
             else
-                SurfaceStroke.copy(alpha = 0.65f)
+                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)
         )
     ) {
         Column(
@@ -2234,10 +2251,10 @@ private fun SmartModesStickyBar(
 ) {
     Surface(
         shape = RoundedCornerShape(16.dp),
-        color = DarkElevatedSurface,
+        color = MaterialTheme.colorScheme.surfaceVariant,
         tonalElevation = 0.dp,
         shadowElevation = 4.dp,
-        border = BorderStroke(1.dp, SurfaceStroke),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = modifier.testTag("smart_modes_sticky_bar")
     ) {
         Column(
@@ -2364,10 +2381,10 @@ private fun SmartModeChip(
 ) {
     Surface(
         shape = RoundedCornerShape(12.dp),
-        color = if (isSelected) selectedColor.copy(alpha = 0.18f) else DarkSurface,
+        color = if (isSelected) selectedColor.copy(alpha = 0.18f) else MaterialTheme.colorScheme.surface,
         border = BorderStroke(
             width = if (isSelected) 1.5.dp else 1.dp,
-            color = if (isSelected) selectedColor else SurfaceStroke.copy(alpha = 0.85f)
+            color = if (isSelected) selectedColor else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.85f)
         ),
         modifier = modifier
             .heightIn(min = 48.dp)
@@ -2434,7 +2451,7 @@ private fun PlainLanguageSummaryCard(
     Card(
         shape = RoundedCornerShape(18.dp),
         colors = CardDefaults.cardColors(
-            containerColor = CardGlassSurface
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
         ),
         border = BorderStroke(1.dp, PrimaryEmerald.copy(alpha = 0.45f)),
         modifier = Modifier

@@ -223,6 +223,21 @@ class MainActivity : ComponentActivity() {
             val resolvedThemeMode = remember(savedThemeId) {
                 com.example.ui.theme.AppThemeMode.fromId(AppSettings.getThemeMode(this))
             }
+            val isLightTheme = resolvedThemeMode == com.example.ui.theme.AppThemeMode.DAYLIGHT_RIDER
+            androidx.compose.runtime.SideEffect {
+                val barStyle = if (isLightTheme) {
+                    SystemBarStyle.light(
+                        android.graphics.Color.TRANSPARENT,
+                        android.graphics.Color.TRANSPARENT
+                    )
+                } else {
+                    SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+                }
+                enableEdgeToEdge(
+                    statusBarStyle = barStyle,
+                    navigationBarStyle = barStyle
+                )
+            }
             CaptainAutoAcceptTheme(themeMode = resolvedThemeMode) {
                 val isLanguageSelected by AppSettings.isLanguageSelectedFlow.collectAsState()
                 val isOnboardingCompleted by AppSettings.isOnboardingCompletedFlow.collectAsState()

@@ -1,16 +1,19 @@
 package com.example.ui.screens
 
-import androidx.compose.animation.AnimatedVisibility
+import android.app.Activity
+import android.content.ContextWrapper
+import android.widget.Toast
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
@@ -18,46 +21,23 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Clear
-import androidx.compose.material.icons.filled.DeleteSweep
-import androidx.compose.material.icons.filled.ErrorOutline
-import androidx.compose.material.icons.filled.FilterAlt
-import androidx.compose.material.icons.filled.History
-import androidx.compose.material.icons.filled.NearMe
-import androidx.compose.material.icons.filled.PinDrop
-import android.app.Activity
-import android.widget.Toast
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.runtime.rememberCoroutineScope
-import kotlinx.coroutines.launch
-import com.example.RewardedAdManager
-import com.example.LicenseManager
-import com.example.ui.theme.AmberAccent
-import androidx.compose.foundation.clickable
 import androidx.compose.material.icons.filled.CardGiftcard
+import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.VolumeUp
-import com.example.AppSettings
-import com.example.TTSManager
-import com.example.TargetRideOffer
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
-import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -72,61 +52,64 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.AppSettings
+import com.example.LicenseManager
+import com.example.RewardedAdManager
+import com.example.TTSManager
+import com.example.TargetRideOffer
 import com.example.data.OrderEntity
 import com.example.ui.HistoryFilter
-import androidx.compose.foundation.BorderStroke
 import com.example.ui.OrderMasterViewModel
+import com.example.ui.components.CockpitEmptyState
 import com.example.ui.components.CockpitKpiTile
 import com.example.ui.components.CockpitSectionHeader
 import com.example.ui.components.CockpitStatusPill
-import com.example.ui.theme.AmberBright
-import com.example.ui.theme.BlueAccent
-import com.example.ui.theme.CardGlassSurface
-import com.example.ui.theme.DarkElevatedSurface
-import com.example.ui.theme.DarkSurface
-import com.example.ui.theme.ErrorLight
-import com.example.ui.theme.PrimaryEmerald
-import com.example.ui.theme.SuccessBright
-import com.example.ui.theme.SurfaceStroke
+import com.example.ui.theme.OutfitFontFamily
+import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun OrderHistoryScreen(
     viewModel: OrderMasterViewModel,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
+    val haptics = LocalHapticFeedback.current
+    val coroutineScope = rememberCoroutineScope()
+    val colors = MaterialTheme.colorScheme
+
     val orders by viewModel.orderHistory.collectAsState()
     val totalOrdersCount by viewModel.totalOrdersCount.collectAsState()
     val searchQuery by viewModel.historySearchQuery.collectAsState()
     val statusFilter by viewModel.historyStatusFilter.collectAsState()
-    var showClearConfirmDialog by remember { mutableStateOf(false) }
-    val context = LocalContext.current
-    val coroutineScope = rememberCoroutineScope()
-    val isAdLoading by RewardedAdManager.isLoadingState.collectAsState()
-    val isAdNoFill by RewardedAdManager.isNoFillState.collectAsState()
-    val isAdFailed by RewardedAdManager.isAdFailedState.collectAsState()
-    val adErrorMessage by RewardedAdManager.lastErrorMessage.collectAsState()
-    val hasAdFailure = (isAdNoFill || isAdFailed) && !isAdLoading && !RewardedAdManager.isAdLoaded()
 
+    val isAdLoading by RewardedAdManager.isLoadingState.collectAsState()
+    val isAdLoaded = RewardedAdManager.isAdLoaded()
     var isClaimingReward by remember { mutableStateOf(false) }
+    var showClearConfirmDialog by remember { mutableStateOf(false) }
+    var selectedOrder by remember { mutableStateOf<OrderEntity?>(null) }
 
     val handleWatchAd: () -> Unit = {
         var act: Activity? = null
         var ctx = context
-        while (ctx is android.content.ContextWrapper) {
+        while (ctx is ContextWrapper) {
             if (ctx is Activity) {
                 act = ctx
                 break
@@ -141,22 +124,13 @@ fun OrderHistoryScreen(
                 isClaimingReward = true
                 coroutineScope.launch {
                     try {
-                        Toast.makeText(context, "Video completed! Claiming 5 Points...", Toast.LENGTH_SHORT).show()
                         val result = LicenseManager.claimAdReward()
                         result.fold(
                             onSuccess = { newBal ->
-                                Toast.makeText(
-                                    context,
-                                    "🎉 5 Points claimed successfully! New Balance: $newBal pts",
-                                    Toast.LENGTH_LONG
-                                ).show()
+                                Toast.makeText(context, "+5 Points claimed! Balance: $newBal pts", Toast.LENGTH_LONG).show()
                             },
                             onFailure = { err ->
-                                Toast.makeText(
-                                    context,
-                                    "Failed to claim points: ${err.message ?: "Unknown error"}",
-                                    Toast.LENGTH_SHORT
-                                ).show()
+                                Toast.makeText(context, "Claim failed: ${err.message ?: "Error"}", Toast.LENGTH_SHORT).show()
                             }
                         )
                     } finally {
@@ -170,11 +144,15 @@ fun OrderHistoryScreen(
         }
     }
 
-    val dateFormat = remember { SimpleDateFormat("dd MMM, hh:mm a", Locale.getDefault()) }
+    val timeOnlyFormat = remember { SimpleDateFormat("hh:mm a", Locale.getDefault()) }
+    val fullDateFormat = remember { SimpleDateFormat("dd MMM, hh:mm a", Locale.getDefault()) }
+    val dayKeyFormat = remember { SimpleDateFormat("yyyyMMdd", Locale.US) }
+    val dayLabelFormat = remember { SimpleDateFormat("dd MMM yyyy", Locale.getDefault()) }
+
     val acceptedInView = remember(orders) { orders.count { it.isAccepted } }
-    val totalKamaiInr = remember(orders) { orders.filter { it.isAccepted }.sumOf { it.fare.toInt() } }
-    val avgFarePerAccepted = remember(totalKamaiInr, acceptedInView) {
-        if (acceptedInView > 0) "₹${totalKamaiInr / acceptedInView}" else "--"
+    val totalEarningsInr = remember(orders) { orders.filter { it.isAccepted }.sumOf { it.fare.toInt() } }
+    val avgFareText = remember(totalEarningsInr, acceptedInView) {
+        if (acceptedInView > 0) "₹${totalEarningsInr / acceptedInView}" else "--"
     }
     val acceptRatio = remember(acceptedInView, orders.size) {
         if (orders.isNotEmpty()) acceptedInView.toFloat() / orders.size.toFloat() else 0f
@@ -187,11 +165,12 @@ fun OrderHistoryScreen(
             .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // Earnings & Acceptance Telemetry Card
-        Card(
-            shape = RoundedCornerShape(20.dp),
-            colors = CardDefaults.cardColors(containerColor = DarkSurface),
-            border = BorderStroke(1.dp, SurfaceStroke),
+        // 1. Crisp 3-Number Earnings Strip
+        Surface(
+            shape = RoundedCornerShape(22.dp),
+            color = colors.surface,
+            tonalElevation = 2.dp,
+            border = BorderStroke(0.75.dp, colors.outlineVariant.copy(alpha = 0.30f)),
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(
@@ -200,16 +179,6 @@ fun OrderHistoryScreen(
                     .padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                CockpitSectionHeader(
-                    title = "SHIFT RIDES & EARNINGS",
-                    trailing = {
-                        CockpitStatusPill(
-                            text = "${(acceptRatio * 100).toInt()}% ACCEPT",
-                            color = PrimaryEmerald
-                        )
-                    }
-                )
-
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -217,21 +186,21 @@ fun OrderHistoryScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     CockpitKpiTile(
-                        value = "₹$totalKamaiInr",
-                        label = "Total Kamai",
-                        accentColor = AmberBright,
+                        value = "₹$totalEarningsInr",
+                        label = "Total",
+                        accentColor = colors.primary,
                         modifier = Modifier.weight(1f)
                     )
                     CockpitKpiTile(
                         value = "$acceptedInView/${orders.size}",
-                        label = "Li Gayi",
-                        accentColor = PrimaryEmerald,
+                        label = "Accepted",
+                        accentColor = colors.secondary,
                         modifier = Modifier.weight(1f)
                     )
                     CockpitKpiTile(
-                        value = avgFarePerAccepted,
+                        value = avgFareText,
                         label = "Avg / Ride",
-                        accentColor = BlueAccent,
+                        accentColor = colors.tertiary,
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -240,15 +209,15 @@ fun OrderHistoryScreen(
                     progress = { acceptRatio.coerceIn(0f, 1f) },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(6.dp)
+                        .height(5.dp)
                         .clip(RoundedCornerShape(3.dp)),
-                    color = PrimaryEmerald,
-                    trackColor = DarkElevatedSurface
+                    color = colors.secondary,
+                    trackColor = colors.surfaceVariant
                 )
             }
         }
 
-        // Search Bar & Clear Button Row
+        // 2. Slim Search Bar + Clear Action
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -257,16 +226,24 @@ fun OrderHistoryScreen(
             OutlinedTextField(
                 value = searchQuery,
                 onValueChange = { viewModel.setHistorySearchQuery(it) },
-                placeholder = { Text("Jagah, kiraya ya wajah likhein...", fontSize = 13.sp) },
+                placeholder = {
+                    Text(
+                        text = "Search area, fare, reason...",
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                },
                 leadingIcon = {
                     Icon(
                         imageVector = Icons.Default.Search,
                         contentDescription = "Search",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        tint = colors.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
                     )
                 },
                 trailingIcon = {
-                    if (searchQuery.isNotEmpty()) {
+                    if (searchQuery.isNotBlank()) {
                         IconButton(
                             onClick = { viewModel.setHistorySearchQuery("") },
                             modifier = Modifier.size(48.dp)
@@ -274,229 +251,158 @@ fun OrderHistoryScreen(
                             Icon(
                                 imageVector = Icons.Default.Clear,
                                 contentDescription = "Clear search",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                modifier = Modifier.size(18.dp)
                             )
                         }
                     }
                 },
+                singleLine = true,
+                shape = RoundedCornerShape(16.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedContainerColor = colors.surface,
+                    unfocusedContainerColor = colors.surface,
+                    focusedBorderColor = colors.primary,
+                    unfocusedBorderColor = colors.outlineVariant.copy(alpha = 0.4f)
+                ),
                 modifier = Modifier
                     .weight(1f)
-                    .testTag("history_search_input"),
-                shape = RoundedCornerShape(16.dp),
-                singleLine = true,
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedContainerColor = DarkSurface,
-                    unfocusedContainerColor = DarkSurface,
-                    focusedBorderColor = PrimaryEmerald,
-                    unfocusedBorderColor = SurfaceStroke
-                )
+                    .heightIn(min = 50.dp)
+                    .testTag("history_search_input")
             )
 
-            if (orders.isNotEmpty() || searchQuery.isNotEmpty()) {
-                IconButton(
-                    onClick = { showClearConfirmDialog = true },
+            if (totalOrdersCount > 0) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = colors.surface,
+                    border = BorderStroke(0.75.dp, colors.outlineVariant.copy(alpha = 0.35f)),
                     modifier = Modifier
-                        .size(48.dp)
-                        .background(
-                            MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.5f),
-                            RoundedCornerShape(14.dp)
-                        )
+                        .size(50.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .clickable { showClearConfirmDialog = true }
+                        .testTag("history_clear_all_button")
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.DeleteSweep,
-                        contentDescription = "Clear History",
-                        tint = MaterialTheme.colorScheme.error
-                    )
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Default.DeleteSweep,
+                            contentDescription = "Clear history",
+                            tint = colors.error,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
                 }
             }
         }
 
-        // Status Filter Chips Row
+        // 3. 4 Rounded Filter Pills
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            FilterChip(
+            HistoryFilterPill(
+                label = "All",
                 selected = statusFilter == HistoryFilter.ALL,
-                onClick = { viewModel.setHistoryStatusFilter(HistoryFilter.ALL) },
-                label = {
-                    Text(
-                        "All ($totalOrdersCount)",
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                },
-                shape = RoundedCornerShape(999.dp),
-                modifier = Modifier.heightIn(min = 48.dp)
+                onClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    viewModel.setHistoryStatusFilter(HistoryFilter.ALL)
+                }
             )
-            FilterChip(
+            HistoryFilterPill(
+                label = "Accepted",
                 selected = statusFilter == HistoryFilter.ACCEPTED,
-                onClick = { viewModel.setHistoryStatusFilter(HistoryFilter.ACCEPTED) },
-                label = {
-                    Text(
-                        "Accepted",
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                },
-                leadingIcon = {
-                    Icon(
-                        imageVector = Icons.Default.CheckCircle,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(16.dp)
-                    )
-                },
-                shape = RoundedCornerShape(999.dp),
-                modifier = Modifier.heightIn(min = 48.dp)
+                accentColor = colors.secondary,
+                onClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    viewModel.setHistoryStatusFilter(HistoryFilter.ACCEPTED)
+                }
             )
-            FilterChip(
+            HistoryFilterPill(
+                label = "Skipped",
                 selected = statusFilter == HistoryFilter.IGNORED,
-                onClick = { viewModel.setHistoryStatusFilter(HistoryFilter.IGNORED) },
-                label = {
-                    Text(
-                        "Skipped",
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                },
-                leadingIcon = {
-                    Icon(
-                        imageVector = Icons.Default.ErrorOutline,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.size(16.dp)
-                    )
-                },
-                shape = RoundedCornerShape(999.dp),
-                modifier = Modifier.heightIn(min = 48.dp)
+                accentColor = colors.error,
+                onClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    viewModel.setHistoryStatusFilter(HistoryFilter.IGNORED)
+                }
             )
-            FilterChip(
+            HistoryFilterPill(
+                label = "High Tip",
                 selected = statusFilter == HistoryFilter.HIGH_TIP,
-                onClick = { viewModel.setHistoryStatusFilter(HistoryFilter.HIGH_TIP) },
-                label = {
-                    Text(
-                        "High Tip",
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                },
-                leadingIcon = {
-                    Icon(
-                        imageVector = Icons.Default.CardGiftcard,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.secondary,
-                        modifier = Modifier.size(16.dp)
-                    )
-                },
-                shape = RoundedCornerShape(999.dp),
-                modifier = Modifier.heightIn(min = 48.dp)
+                accentColor = colors.primary,
+                onClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    viewModel.setHistoryStatusFilter(HistoryFilter.HIGH_TIP)
+                }
             )
         }
 
-        // Earn Free Points Banner in History
-        Card(
-            shape = RoundedCornerShape(16.dp),
-            colors = CardDefaults.cardColors(
-                containerColor = CardGlassSurface
-            ),
-            border = BorderStroke(1.dp, AmberAccent.copy(alpha = 0.35f)),
+        // 4. Slim +5 Pts Reward Strip
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = colors.primary.copy(alpha = 0.10f),
+            border = BorderStroke(0.75.dp, colors.primary.copy(alpha = 0.30f)),
             modifier = Modifier
                 .fillMaxWidth()
-                .testTag("history_reward_ad_card")
+                .heightIn(min = 48.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .clickable(enabled = !isClaimingReward, onClick = handleWatchAd)
+                .testTag("history_watch_ad_strip")
         ) {
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.weight(1f)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Default.CardGiftcard,
                         contentDescription = null,
-                        tint = AmberBright,
-                        modifier = Modifier.size(22.dp)
+                        tint = colors.primary,
+                        modifier = Modifier.size(17.dp)
                     )
-                    Column {
-                        Text(
-                            text = "Points Kam Hai? Free +5 Pts",
-                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold),
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        if (hasAdFailure) {
-                            Text(
-                                text = adErrorMessage ?: RewardedAdManager.NO_FILL_USER_MESSAGE,
-                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                                color = AmberBright
-                            )
-                        }
-                    }
-                }
-                Spacer(modifier = Modifier.width(8.dp))
-                Button(
-                    onClick = handleWatchAd,
-                    shape = RoundedCornerShape(10.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = AmberAccent,
-                        contentColor = Color.Black
-                    ),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                    modifier = Modifier
-                        .heightIn(min = 48.dp)
-                        .testTag("history_watch_ad_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.PlayArrow,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
                     Text(
-                        text = when {
-                            isAdLoading && !RewardedAdManager.isAdLoaded() -> "Load Ho Raha..."
-                            hasAdFailure -> "Retry (+5 Pts)"
-                            else -> "Ad Dekhein (+5 Pts)"
-                        },
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                        text = if (isClaimingReward) "Adding +5 Pts..." else "Watch short ad • Earn +5 Pts",
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontFamily = OutfitFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            color = colors.onSurface
+                        ),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
+                CockpitStatusPill(
+                    text = if (isAdLoading) "LOAD" else "+5 PTS",
+                    color = colors.primary
+                )
             }
         }
 
-        // Order List or Empty State
+        // 5. Day-Grouped Minimal Ride Rows or Empty State
         if (orders.isEmpty()) {
-            EmptyHistoryView(
-                searchQuery = searchQuery,
-                onSimulate = { viewModel.simulateRideOffer() },
-                modifier = Modifier.weight(1f)
-            )
+            Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                CockpitEmptyState(
+                    icon = Icons.Default.History,
+                    message = if (searchQuery.isNotBlank()) {
+                        "No rides matched \"$searchQuery\"."
+                    } else {
+                        "No ride history yet. Test a sample ride to preview."
+                    },
+                    actionLabel = if (searchQuery.isNotBlank()) "Clear Search" else "Simulate Ride",
+                    onAction = {
+                        if (searchQuery.isNotBlank()) viewModel.setHistorySearchQuery("")
+                        else viewModel.simulateRideOffer()
+                    }
+                )
+            }
         } else {
-            val dayKeyFormat = remember { SimpleDateFormat("yyyyMMdd", Locale.US) }
-            val dayLabelFormat = remember { SimpleDateFormat("dd MMM yyyy", Locale.getDefault()) }
             val todayKey = remember { dayKeyFormat.format(Date()) }
             val yesterdayKey = remember {
-                val cal = java.util.Calendar.getInstance()
-                cal.add(java.util.Calendar.DAY_OF_YEAR, -1)
-                dayKeyFormat.format(cal.time)
+                Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, -1) }.let { dayKeyFormat.format(it.time) }
             }
             val groupedOrders = remember(orders, todayKey, yesterdayKey) {
                 orders.groupBy { order ->
@@ -508,48 +414,148 @@ fun OrderHistoryScreen(
                     }
                 }
             }
+
             LazyColumn(
                 modifier = Modifier
                     .weight(1f)
                     .testTag("orders_history_list"),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 groupedOrders.forEach { (dayHeader, dayOrders) ->
                     item(key = "day_header_$dayHeader") {
                         CockpitSectionHeader(
                             title = dayHeader,
                             subtitle = "${dayOrders.count { it.isAccepted }} accepted • ₹${dayOrders.filter { it.isAccepted }.sumOf { it.fare.toInt() }}",
-                            accentColor = MaterialTheme.colorScheme.secondary
+                            accentColor = colors.secondary
                         )
                     }
-                    items(dayOrders, key = { it.id }) { order ->
-                        OrderHistoryCard(
+                    itemsIndexed(
+                        items = dayOrders,
+                        key = { _, order -> order.id }
+                    ) { index, order ->
+                        CompactRideRow(
                             order = order,
-                            formattedDate = dateFormat.format(Date(order.timestamp)),
-                            onDelete = { viewModel.deleteOrder(order.id) }
+                            timeLabel = timeOnlyFormat.format(Date(order.timestamp)),
+                            onClick = { selectedOrder = order }
                         )
+                        if (index < dayOrders.lastIndex) {
+                            HorizontalDivider(
+                                thickness = 0.5.dp,
+                                color = colors.outlineVariant.copy(alpha = 0.18f),
+                                modifier = Modifier.padding(horizontal = 8.dp)
+                            )
+                        }
                     }
                 }
+                item { Spacer(modifier = Modifier.height(10.dp)) }
             }
         }
     }
 
-    // Confirmation dialog before wiping history
+    // Minimal Ride Detail Dialog (Full addresses, decision reason, Voice Replay, Delete)
+    selectedOrder?.let { order ->
+        val ratePerKm = order.dropDistanceKm?.takeIf { it > 0.0 }?.let {
+            String.format(Locale.US, "₹%.1f/km", order.fare / it)
+        }
+        val replayVoice = {
+            val target = TargetRideOffer(
+                fare = order.fare,
+                pickupDistance = order.pickupDistanceKm ?: 0.0,
+                pickupLocation = order.pickupLocation,
+                dropDistance = order.dropDistanceKm ?: 0.0,
+                dropLocation = order.dropLocation
+            )
+            val speech = TTSManager.formatCleanVoiceAnnouncement(target, AppSettings.getVoiceLanguage(context))
+            TTSManager.speak(context, speech, flush = true)
+            Toast.makeText(context, speech, Toast.LENGTH_SHORT).show()
+        }
+
+        AlertDialog(
+            onDismissRequest = { selectedOrder = null },
+            containerColor = colors.surface,
+            title = {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "₹${order.fare.toInt()}",
+                        style = MaterialTheme.typography.headlineMedium.copy(
+                            fontFamily = OutfitFontFamily,
+                            fontWeight = FontWeight.Black,
+                            fontFeatureSettings = "tnum",
+                            color = colors.onSurface
+                        )
+                    )
+                    CockpitStatusPill(
+                        text = if (order.isAccepted) "ACCEPTED" else "SKIPPED",
+                        color = if (order.isAccepted) colors.secondary else colors.error
+                    )
+                }
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = fullDateFormat.format(Date(order.timestamp)) + (ratePerKm?.let { " • $it" } ?: ""),
+                        style = MaterialTheme.typography.labelMedium.copy(color = colors.onSurfaceVariant)
+                    )
+                    DetailField(label = "Pickup (${formatKm(order.pickupDistanceKm)})", value = order.pickupLocation.ifBlank { "Pickup Point" })
+                    DetailField(label = "Drop (${formatKm(order.dropDistanceKm)})", value = order.dropLocation.ifBlank { "Drop Destination" })
+                    DetailField(label = "Decision", value = order.decisionReason.ifBlank { if (order.isAccepted) "Accepted" else "Skipped" })
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = replayVoice,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                        ) {
+                            Icon(Icons.Default.VolumeUp, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Replay")
+                        }
+                        TextButton(
+                            onClick = {
+                                viewModel.deleteOrder(order.id)
+                                selectedOrder = null
+                            },
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        ) {
+                            Icon(Icons.Default.Delete, contentDescription = null, tint = colors.error, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Delete", color = colors.error)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = { selectedOrder = null },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text("Close")
+                }
+            }
+        )
+    }
+
     if (showClearConfirmDialog) {
         AlertDialog(
             onDismissRequest = { showClearConfirmDialog = false },
-            title = { Text("Saari Ride History Hatayein?") },
-            text = { Text("Isse aapke phone me save saari purani rides ka record hamesha ke liye delete ho jayega.") },
+            containerColor = colors.surface,
+            title = { Text("Clear All History?") },
+            text = { Text("This will permanently remove all saved ride records from your phone.") },
             confirmButton = {
                 Button(
                     onClick = {
                         viewModel.clearHistory()
                         showClearConfirmDialog = false
                     },
-                    modifier = Modifier.heightIn(min = 48.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.error),
+                    modifier = Modifier.heightIn(min = 48.dp)
                 ) {
-                    Text("Sab Hatayein")
+                    Text("Clear All")
                 }
             },
             dismissButton = {
@@ -557,633 +563,203 @@ fun OrderHistoryScreen(
                     onClick = { showClearConfirmDialog = false },
                     modifier = Modifier.heightIn(min = 48.dp)
                 ) {
-                    Text("Rukhein")
+                    Text("Cancel")
                 }
             }
         )
     }
 }
 
-/**
- * Individual historical order evaluation card showing full complete details:
- * 1. Fare Amount (₹)
- * 2. Pickup Distance (km)
- * 3. Pickup Landmark & Full Address
- * 4. Drop Distance (km)
- * 5. Drop Landmark & Full Address
- * Plus calculated Rate/KM, order type tag, voice re-announcer, and raw text modal.
- */
 @Composable
-private fun OrderHistoryCard(
+private fun CompactRideRow(
     order: OrderEntity,
-    formattedDate: String,
-    onDelete: () -> Unit
+    timeLabel: String,
+    onClick: () -> Unit
 ) {
-    val context = LocalContext.current
-    val isAccepted = order.isAccepted
-    val badgeBg = if (isAccepted) SuccessBright else ErrorLight
-    var showDetailsDialog by remember { mutableStateOf(false) }
-
-    // Parse landmark and full address components
-    val (pickupLandmark, pickupAddress) = remember(order.pickupLocation) {
-        if (order.pickupLocation.contains(" • ")) {
-            order.pickupLocation.substringBefore(" • ").trim() to order.pickupLocation.substringAfter(" • ").trim()
-        } else {
-            order.pickupLocation.trim().ifBlank { "Pickup Point" } to ""
-        }
+    val colors = MaterialTheme.colorScheme
+    val statusColor = if (order.isAccepted) colors.secondary else colors.error
+    val pickupShort = remember(order.pickupLocation) {
+        order.pickupLocation.substringBefore(" • ").trim().ifBlank { "Pickup" }
+    }
+    val dropShort = remember(order.dropLocation) {
+        order.dropLocation.substringBefore(" • ").trim().ifBlank { "Drop" }
+    }
+    val distanceSummary = remember(order.pickupDistanceKm, order.dropDistanceKm) {
+        buildString {
+            order.pickupDistanceKm?.let { append("P ${String.format(Locale.US, "%.1f", it)}km") }
+            order.dropDistanceKm?.let {
+                if (isNotEmpty()) append(" • ")
+                append("D ${String.format(Locale.US, "%.1f", it)}km")
+            }
+        }.ifBlank { order.decisionReason.take(28) }
     }
 
-    val (dropLandmark, dropAddress) = remember(order.dropLocation) {
-        if (order.dropLocation.contains(" • ")) {
-            order.dropLocation.substringBefore(" • ").trim() to order.dropLocation.substringAfter(" • ").trim()
-        } else {
-            order.dropLocation.trim().ifBlank { "Drop Destination" } to ""
-        }
-    }
-
-    val orderType = remember(order.decisionReason) {
-        when {
-            order.decisionReason.contains("Auto Boost", ignoreCase = true) -> "Auto Boost"
-            order.decisionReason.contains("Auto", ignoreCase = true) -> "Auto"
-            order.decisionReason.contains("Bike", ignoreCase = true) -> "Bike"
-            else -> "Rapido Ride"
-        }
-    }
-
-    val ratePerKm = remember(order.fare, order.dropDistanceKm) {
-        val drop = order.dropDistanceKm
-        if (drop != null && drop > 0.0) {
-            String.format(Locale.US, "₹%.1f / KM", order.fare / drop)
-        } else null
-    }
-
-    val handleAnnounce = {
-        val target = TargetRideOffer(
-            fare = order.fare,
-            pickupDistance = order.pickupDistanceKm ?: 0.0,
-            pickupLocation = order.pickupLocation,
-            dropDistance = order.dropDistanceKm ?: 0.0,
-            dropLocation = order.dropLocation
-        )
-        val lang = AppSettings.getVoiceLanguage(context)
-        val speech = TTSManager.formatCleanVoiceAnnouncement(target, lang)
-        TTSManager.speak(context, speech, flush = true)
-        Toast.makeText(context, "🔊 $speech", Toast.LENGTH_SHORT).show()
-    }
-
-    Card(
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = colors.surface,
+        tonalElevation = 1.dp,
         modifier = Modifier
             .fillMaxWidth()
+            .heightIn(min = 64.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(onClick = onClick)
             .testTag("order_card_${order.id}")
-            .clickable { showDetailsDialog = true },
-        shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(containerColor = DarkSurface),
-        border = BorderStroke(1.dp, SurfaceStroke.copy(alpha = 0.8f))
     ) {
-        Column(
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Row 1: Timestamp + Order Type Tag + Status Badge
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Text(
-                        text = formattedDate,
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Medium
-                        )
-                    )
-                    // Order Type Pill (e.g. Auto Boost)
-                    Surface(
-                        shape = RoundedCornerShape(6.dp),
-                        color = AmberAccent.copy(alpha = 0.18f)
-                    ) {
-                        Text(
-                            text = orderType,
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                fontSize = 10.sp
-                            ),
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                        )
-                    }
-                }
-
-                // Decision Status Badge
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = badgeBg.copy(alpha = 0.12f)
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Icon(
-                            imageVector = if (isAccepted) Icons.Default.CheckCircle else Icons.Default.ErrorOutline,
-                            contentDescription = null,
-                            tint = badgeBg,
-                            modifier = Modifier.size(13.dp)
-                        )
-                        Text(
-                            text = if (isAccepted) "LI GAYI" else "CHHODI GAYI",
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontWeight = FontWeight.ExtraBold,
-                                color = badgeBg,
-                                fontSize = 11.sp
-                            )
-                        )
-                    }
-                }
-            }
-
-            // Row 2: Fare, Rate per KM, Distance Badges & Voice Replay
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(
-                    verticalAlignment = Alignment.Bottom,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text(
-                        text = "₹${order.fare.toInt()}",
-                        style = MaterialTheme.typography.headlineMedium.copy(
-                            fontWeight = FontWeight.Black,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                    )
-                    ratePerKm?.let { rate ->
-                        Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f)
-                        ) {
-                            Text(
-                                text = rate,
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    fontSize = 11.sp
-                                ),
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                            )
-                        }
-                    }
-                }
-
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    // Quick Voice Re-announcer button
-                    IconButton(
-                        onClick = handleAnnounce,
-                        modifier = Modifier
-                            .size(48.dp)
-                            .background(
-                                MaterialTheme.colorScheme.surfaceVariant,
-                                CircleShape
-                            )
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.VolumeUp,
-                            contentDescription = "Hear announcement",
-                            tint = AmberAccent,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-
-                    // Delete button
-                    IconButton(
-                        onClick = onDelete,
-                        modifier = Modifier.size(48.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Delete,
-                            contentDescription = "Delete record",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                }
-            }
-
-            // Row 3: Structured Route (Pickup & Drop complete details)
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = CardGlassSurface,
-                border = BorderStroke(1.dp, SurfaceStroke.copy(alpha = 0.6f)),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    // Pickup Section
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.Top,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .padding(top = 2.dp)
-                                .size(18.dp)
-                                .background(PrimaryEmerald.copy(alpha = 0.2f), CircleShape),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.NearMe,
-                                contentDescription = "Pickup Location",
-                                tint = SuccessBright,
-                                modifier = Modifier.size(12.dp)
-                            )
-                        }
-
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(2.dp)
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Text(
-                                    text = pickupLandmark,
-                                    style = MaterialTheme.typography.bodyMedium.copy(
-                                        fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
-                                )
-                                order.pickupDistanceKm?.let { dist ->
-                                    Surface(
-                                        shape = RoundedCornerShape(4.dp),
-                                        color = PrimaryEmerald.copy(alpha = 0.16f)
-                                    ) {
-                                        Text(
-                                            text = "${String.format(Locale.US, "%.1f", dist)} km",
-                                            style = MaterialTheme.typography.labelSmall.copy(
-                                                color = SuccessBright,
-                                                fontWeight = FontWeight.Bold,
-                                                fontSize = 10.sp
-                                            ),
-                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
-                                        )
-                                    }
-                                }
-                            }
-
-                            if (pickupAddress.isNotBlank()) {
-                                Text(
-                                    text = pickupAddress,
-                                    style = MaterialTheme.typography.bodySmall.copy(
-                                        fontSize = 11.sp,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    ),
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-                    }
-
-                    // Route connector line
-                    Row(modifier = Modifier.padding(start = 8.dp)) {
-                        Box(
-                            modifier = Modifier
-                                .width(2.dp)
-                                .height(14.dp)
-                                .background(SurfaceStroke)
-                        )
-                    }
-
-                    // Drop Section
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.Top,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .padding(top = 2.dp)
-                                .size(18.dp)
-                                .background(ErrorLight.copy(alpha = 0.2f), CircleShape),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.PinDrop,
-                                contentDescription = "Drop Location",
-                                tint = ErrorLight,
-                                modifier = Modifier.size(12.dp)
-                            )
-                        }
-
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(2.dp)
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Text(
-                                    text = dropLandmark,
-                                    style = MaterialTheme.typography.bodyMedium.copy(
-                                        fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
-                                )
-                                order.dropDistanceKm?.let { dist ->
-                                    Surface(
-                                        shape = RoundedCornerShape(4.dp),
-                                        color = ErrorLight.copy(alpha = 0.16f)
-                                    ) {
-                                        Text(
-                                            text = "${String.format(Locale.US, "%.1f", dist)} km",
-                                            style = MaterialTheme.typography.labelSmall.copy(
-                                                color = ErrorLight,
-                                                fontWeight = FontWeight.Bold,
-                                                fontSize = 10.sp
-                                            ),
-                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
-                                        )
-                                    }
-                                }
-                            }
-
-                            if (dropAddress.isNotBlank()) {
-                                Text(
-                                    text = dropAddress,
-                                    style = MaterialTheme.typography.bodySmall.copy(
-                                        fontSize = 11.sp,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    ),
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Row 4: Exact Decision Reason & Details Button
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+            // Left: bold tabular ₹fare + time
+            Column(
+                modifier = Modifier.width(64.dp),
+                horizontalAlignment = Alignment.Start
             ) {
                 Text(
-                    text = order.decisionReason,
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        color = if (isAccepted) SuccessBright else ErrorLight,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 11.sp
+                    text = "₹${order.fare.toInt()}",
+                    style = MaterialTheme.typography.titleLarge.copy(
+                        fontFamily = OutfitFontFamily,
+                        fontWeight = FontWeight.Black,
+                        fontFeatureSettings = "tnum",
+                        color = colors.onSurface
                     ),
-                    modifier = Modifier.weight(1f),
-                    maxLines = 2,
+                    maxLines = 1,
+                    softWrap = false
+                )
+                Text(
+                    text = timeLabel,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 10.sp,
+                        color = colors.onSurfaceVariant
+                    ),
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
+
+            // Center: Pickup → Drop + distance / reason
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = "$pickupShort → $dropShort",
+                    style = MaterialTheme.typography.bodyMedium.copy(
+                        fontWeight = FontWeight.Bold,
+                        color = colors.onSurface
+                    ),
+                    maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+                Text(
+                    text = distanceSummary,
+                    style = MaterialTheme.typography.bodySmall.copy(
+                        fontSize = 11.5.sp,
+                        color = colors.onSurfaceVariant
+                    ),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
 
-                TextButton(
-                    onClick = { showDetailsDialog = true },
-                    modifier = Modifier.heightIn(min = 48.dp),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Info,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text(
-                        text = "Poori Jaankari",
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
-                    )
-                }
+            // Right: Status dot + OK / SKIP + chevron
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(statusColor)
+                )
+                Text(
+                    text = if (order.isAccepted) "OK" else "SKIP",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontFamily = OutfitFontFamily,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = statusColor
+                    ),
+                    maxLines = 1
+                )
+                Icon(
+                    imageVector = Icons.Default.ChevronRight,
+                    contentDescription = "Details",
+                    tint = colors.onSurfaceVariant.copy(alpha = 0.7f),
+                    modifier = Modifier.size(18.dp)
+                )
             }
         }
-    }
-
-    // Comprehensive Order Detail Dialog
-    if (showDetailsDialog) {
-        AlertDialog(
-            onDismissRequest = { showDetailsDialog = false },
-            title = {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text(
-                        text = "Ride Jaankari • ₹${order.fare.toInt()}",
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Black)
-                    )
-                }
-            },
-            text = {
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    // Summary row
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(text = "Status:", style = MaterialTheme.typography.bodySmall)
-                        Text(
-                            text = if (isAccepted) "LI GAYI" else "CHHODI GAYI",
-                            style = MaterialTheme.typography.bodySmall.copy(
-                                fontWeight = FontWeight.Bold,
-                                color = badgeBg
-                            )
-                        )
-                    }
-
-                    ratePerKm?.let { rate ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(text = "Rate:", style = MaterialTheme.typography.bodySmall)
-                            Text(
-                                text = rate,
-                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold)
-                            )
-                        }
-                    }
-
-                    // Detailed Pickup
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(
-                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
-                                RoundedCornerShape(8.dp)
-                            )
-                            .padding(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Text(
-                            text = "🟢 Grahak Tak (Pickup): ${order.pickupDistanceKm?.let { "$it km" } ?: "N/A"}",
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontWeight = FontWeight.Bold,
-                                color = SuccessBright
-                            )
-                        )
-                        Text(
-                            text = pickupLandmark,
-                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold)
-                        )
-                        if (pickupAddress.isNotBlank()) {
-                            Text(
-                                text = pickupAddress,
-                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp)
-                            )
-                        }
-                    }
-
-                    // Detailed Drop
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(
-                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
-                                RoundedCornerShape(8.dp)
-                            )
-                            .padding(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Text(
-                            text = "🔴 Drop Jagah: ${order.dropDistanceKm?.let { "$it km" } ?: "N/A"}",
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontWeight = FontWeight.Bold,
-                                color = ErrorLight
-                            )
-                        )
-                        Text(
-                            text = dropLandmark,
-                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold)
-                        )
-                        if (dropAddress.isNotBlank()) {
-                            Text(
-                                text = dropAddress,
-                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp)
-                            )
-                        }
-                    }
-
-                    // Decision Reason
-                    Text(
-                        text = "Faisla: ${order.decisionReason}",
-                        style = MaterialTheme.typography.bodySmall.copy(
-                            fontWeight = FontWeight.Medium,
-                            color = if (isAccepted) SuccessBright else ErrorLight
-                        )
-                    )
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = { showDetailsDialog = false },
-                    modifier = Modifier.heightIn(min = 48.dp)
-                ) {
-                    Text("Band Karein")
-                }
-            },
-            dismissButton = {
-                FilledTonalButton(
-                    onClick = handleAnnounce,
-                    modifier = Modifier.heightIn(min = 48.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.VolumeUp,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("Sunke Samjho")
-                }
-            }
-        )
     }
 }
 
 @Composable
-private fun EmptyHistoryView(
-    searchQuery: String,
-    onSimulate: () -> Unit,
-    modifier: Modifier = Modifier
+private fun HistoryFilterPill(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    accentColor: Color = MaterialTheme.colorScheme.primary
 ) {
-    Box(
-        modifier = modifier.fillMaxWidth(),
-        contentAlignment = Alignment.Center
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        shape = RoundedCornerShape(999.dp),
+        color = if (selected) accentColor else colors.surface,
+        border = BorderStroke(
+            width = 0.75.dp,
+            color = if (selected) accentColor else colors.outlineVariant.copy(alpha = 0.4f)
+        ),
+        modifier = Modifier
+            .heightIn(min = 48.dp)
+            .clip(RoundedCornerShape(999.dp))
+            .clickable(onClick = onClick)
     ) {
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-            modifier = Modifier.padding(24.dp)
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier.padding(horizontal = 16.dp)
         ) {
-            Box(
-                modifier = Modifier
-                    .size(60.dp)
-                    .background(MaterialTheme.colorScheme.surfaceVariant, CircleShape),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Default.History,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(30.dp)
-                )
-            }
-
             Text(
-                text = if (searchQuery.isNotBlank()) "'$searchQuery' Ki Koi Ride Nahi Mili" else "Abhi Koi Ride Record Nahi Hai",
-                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
-            )
-
-            Text(
-                text = if (searchQuery.isNotBlank())
-                    "Search clear karke ya 'Sabhi' filter chunein."
-                else
-                    "Screen par jo bhi ride offer aayega, uska poora hisaab yahan save hoga.",
-                style = MaterialTheme.typography.bodySmall.copy(
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                text = label,
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontFamily = OutfitFontFamily,
+                    fontWeight = if (selected) FontWeight.Black else FontWeight.SemiBold,
+                    color = if (selected) {
+                        when (accentColor) {
+                            colors.secondary -> colors.onSecondary
+                            colors.error -> colors.onError
+                            else -> colors.onPrimary
+                        }
+                    } else {
+                        colors.onSurfaceVariant
+                    }
                 ),
-                textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                maxLines = 1,
+                softWrap = false
             )
-
-            if (searchQuery.isBlank() && com.example.BuildConfig.DEBUG) {
-                Spacer(modifier = Modifier.height(4.dp))
-                FilledTonalButton(
-                    onClick = onSimulate,
-                    modifier = Modifier.heightIn(min = 48.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.PlayArrow,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Demo Ride Test Karein")
-                }
-            }
         }
     }
 }
+
+@Composable
+private fun DetailField(label: String, value: String) {
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontFamily = OutfitFontFamily,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodySmall.copy(
+                color = MaterialTheme.colorScheme.onSurface
+            )
+        )
+    }
+}
+
+private fun formatKm(km: Double?): String =
+    if (km != null) String.format(Locale.US, "%.1f km", km) else "--"
