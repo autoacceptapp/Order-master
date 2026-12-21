@@ -24,8 +24,11 @@ object TTSManager {
 
     private const val TAG = "TTSManager"
 
-    // Minimum cooldown per unique ride offer (10 seconds) to prevent duplicate speech
-    const val OFFER_COOLDOWN_MS = 10_000L
+    // Minimum cooldown per unique ride offer (30 seconds) so a visible card is never repeated
+    const val OFFER_COOLDOWN_MS = 30_000L
+
+    // Minimum throttle between identical spoken utterances across any automated announcement path
+    const val IDENTICAL_TEXT_COOLDOWN_MS = 10_000L
 
     // Minimum throttle between ANY speech utterance to prevent speech overlap (1.5 seconds)
     const val MIN_SPEECH_INTERVAL_MS = 1500L
@@ -45,6 +48,12 @@ object TTSManager {
 
     @Volatile
     private var lastSpokenTimestamp: Long = 0L
+
+    @Volatile
+    private var lastSpokenText: String? = null
+
+    @Volatile
+    private var lastSpokenTextTimestamp: Long = 0L
 
     @Volatile
     private var pendingGuideSpeech: String? = null
@@ -192,19 +201,36 @@ object TTSManager {
     }
 
     /**
-     * Generates a canonical deduplication key for a ride offer based on
-     * Fare and Pickup/Drop distance (e.g., "fare_110_dist_2.3").
+     * Generates a canonical deduplication key for a ride offer that stays stable
+     * even when live GPS pickup/drop distance flickers by 0.1–0.2 km between scans.
+     *
+     * Uses normalized Pickup/Drop landmarks + Fare whenever available; otherwise
+     * buckets distance to 0.5 km steps.
      */
     fun getOfferDeduplicationKey(offer: ParsedRideOffer): String {
         val target = offer.targetOffer
         val fare = target?.fare?.toInt() ?: offer.baseFare?.toInt() ?: offer.totalFare?.toInt() ?: 0
+        val pickupClean = normalizeLandmarkKey(target?.pickupLocation ?: offer.pickupLocation)
+        val dropClean = normalizeLandmarkKey(target?.dropLocation ?: offer.dropLocation)
+        if (pickupClean.isNotEmpty() || dropClean.isNotEmpty()) {
+            return "fare_${fare}_p_${pickupClean}_d_${dropClean}"
+        }
         val dist = target?.pickupDistance?.takeIf { it > 0.0 }
-            ?: offer.pickupDistanceKm
+            ?: offer.pickupDistanceKm?.takeIf { it > 0.0 }
             ?: target?.dropDistance?.takeIf { it > 0.0 }
             ?: offer.dropDistanceKm
             ?: 0.0
-        val distStr = String.format(Locale.US, "%.1f", dist)
+        val distBucket = kotlin.math.round(dist * 2.0) / 2.0
+        val distStr = String.format(Locale.US, "%.1f", distBucket)
         return "fare_${fare}_dist_${distStr}"
+    }
+
+    private fun normalizeLandmarkKey(raw: String): String {
+        val landmark = if (raw.contains(" • ")) raw.substringBefore(" • ") else raw
+        return landmark.trim()
+            .replace(Regex("[^a-zA-Z0-9]"), "")
+            .lowercase(Locale.ROOT)
+            .take(18)
     }
 
     /**
@@ -212,39 +238,44 @@ object TTSManager {
      */
     fun getOfferDeduplicationKey(fare: Double?, distance: Double?): String {
         val fareInt = fare?.toInt() ?: 0
-        val distStr = String.format(Locale.US, "%.1f", distance ?: 0.0)
+        val distBucket = kotlin.math.round((distance ?: 0.0) * 2.0) / 2.0
+        val distStr = String.format(Locale.US, "%.1f", distBucket)
         return "fare_${fareInt}_dist_${distStr}"
     }
 
     /**
      * Strict Debounce & Cooldown Check:
-     * Returns true ONLY if this offer has NOT been spoken within the 10-second cooldown window.
+     * Returns true ONLY if this offer has NOT been spoken within the cooldown window.
      * Records the speech timestamp to prevent multiple announcements.
      */
     @Synchronized
     fun shouldAnnounceOffer(offerKey: String): Boolean {
+        return shouldAnnounceWithCooldown(offerKey, OFFER_COOLDOWN_MS)
+    }
+
+    @Synchronized
+    private fun shouldAnnounceWithCooldown(key: String, cooldownMs: Long): Boolean {
         val now = System.currentTimeMillis()
 
-        // Clean up old entries from history older than 60 seconds
-        val cutoff = now - 60_000L
+        // Clean up old entries older than 2 minutes
+        val cutoff = now - 120_000L
         spokenOffersHistory.entries.removeIf { it.value < cutoff }
 
-        val lastSpokenTime = spokenOffersHistory[offerKey]
-        if (lastSpokenTime != null && (now - lastSpokenTime < OFFER_COOLDOWN_MS)) {
+        val lastSpokenTime = spokenOffersHistory[key]
+        if (lastSpokenTime != null && (now - lastSpokenTime < cooldownMs)) {
             val elapsed = now - lastSpokenTime
-            Log.d(TAG, "Debounce active: offer '$offerKey' was spoken ${elapsed}ms ago (10s cooldown active). Skipping.")
+            Log.d(TAG, "Debounce active: '$key' was spoken ${elapsed}ms ago (${cooldownMs}ms cooldown). Skipping.")
             return false
         }
 
-        // Check overall speech interval to prevent rapid-fire speech
-        if (now - lastSpokenTimestamp < MIN_SPEECH_INTERVAL_MS && offerKey == lastSpokenOfferKey) {
-            Log.d(TAG, "Debounce active: identical offer key '$offerKey' within minimum speech interval. Skipping.")
+        // Check overall speech interval to prevent rapid-fire identical speech
+        if (now - lastSpokenTimestamp < MIN_SPEECH_INTERVAL_MS && key == lastSpokenOfferKey) {
+            Log.d(TAG, "Debounce active: identical key '$key' within minimum speech interval. Skipping.")
             return false
         }
 
-        // Mark as spoken
-        spokenOffersHistory[offerKey] = now
-        lastSpokenOfferKey = offerKey
+        spokenOffersHistory[key] = now
+        lastSpokenOfferKey = key
         lastSpokenTimestamp = now
         return true
     }
@@ -298,17 +329,30 @@ object TTSManager {
             return
         }
 
+        val normalizedText = text.trim()
+        if (normalizedText.isEmpty()) return
+
         if (!isTtsReady || textToSpeech == null) {
             Log.w(TAG, "TextToSpeech engine is not ready, initializing now...")
             init(context)
             return
         }
 
+        synchronized(this) {
+            val now = System.currentTimeMillis()
+            if (normalizedText == lastSpokenText && (now - lastSpokenTextTimestamp) < IDENTICAL_TEXT_COOLDOWN_MS) {
+                Log.d(TAG, "TTS suppressed identical utterance within cooldown: $normalizedText")
+                return
+            }
+            lastSpokenText = normalizedText
+            lastSpokenTextTimestamp = now
+        }
+
         try {
             applySettings(context)
             val utteranceId = "tts_ride_${System.currentTimeMillis()}"
-            textToSpeech?.speak(text, queueMode, null, utteranceId)
-            Log.d(TAG, "TTS announced [queue=$queueMode]: $text")
+            textToSpeech?.speak(normalizedText, queueMode, null, utteranceId)
+            Log.d(TAG, "TTS announced [queue=$queueMode]: $normalizedText")
         } catch (e: Exception) {
             Log.e(TAG, "Failed to speak TTS announcement", e)
         }
@@ -487,8 +531,19 @@ object TTSManager {
     /**
      * Announces an order acceptance confirmation in the selected language.
      */
-    fun announceRideAccepted(context: Context, fare: Double?, distance: Double?) {
+    fun announceRideAccepted(
+        context: Context,
+        fare: Double?,
+        distance: Double?,
+        offerKey: String? = null
+    ) {
         if (!AppSettings.isVoiceAnnouncerEnabled(context)) return
+
+        val dedupKey = "accept_${offerKey?.takeIf { it.isNotBlank() } ?: getOfferDeduplicationKey(fare, distance)}"
+        if (!shouldAnnounceWithCooldown(dedupKey, OFFER_COOLDOWN_MS)) {
+            Log.i(TAG, "TTSManager: Suppressed duplicate accepted announcement for: $dedupKey")
+            return
+        }
 
         val lang = AppSettings.getVoiceLanguage(context).lowercase(Locale.ROOT)
         val fareInt = fare?.toInt()
@@ -512,8 +567,15 @@ object TTSManager {
 
     /**
      * Announces when an offer does not meet captain criteria in the selected language.
+     * Deduplicated per offerKey (30s) or per identical reason message (10s) so a skipped card
+     * never repeats its rejection reason while remaining on screen.
      */
-    fun announceRideSkipped(context: Context, reason: String, queueMode: Int = TextToSpeech.QUEUE_ADD) {
+    fun announceRideSkipped(
+        context: Context,
+        reason: String,
+        queueMode: Int = TextToSpeech.QUEUE_ADD,
+        offerKey: String? = null
+    ) {
         if (!AppSettings.isVoiceAnnouncerEnabled(context)) return
 
         val lang = AppSettings.getVoiceLanguage(context).lowercase(Locale.ROOT)
@@ -620,6 +682,17 @@ object TTSManager {
             }
         }
 
+        val dedupKey = if (!offerKey.isNullOrBlank()) {
+            "skip_$offerKey"
+        } else {
+            "skip_msg_${lang}_${message.lowercase(Locale.ROOT)}"
+        }
+        val cooldownMs = if (!offerKey.isNullOrBlank()) OFFER_COOLDOWN_MS else IDENTICAL_TEXT_COOLDOWN_MS
+        if (!shouldAnnounceWithCooldown(dedupKey, cooldownMs)) {
+            Log.i(TAG, "TTSManager: Suppressed duplicate skipped announcement for: $dedupKey")
+            return
+        }
+
         speak(context, message, queueMode)
     }
 
@@ -653,11 +726,19 @@ object TTSManager {
             textToSpeech?.shutdown()
             textToSpeech = null
             isTtsReady = false
-            spokenOffersHistory.clear()
-            lastSpokenOfferKey = null
+            resetCooldownsForTesting()
             Log.d(TAG, "TTSManager released and shutdown.")
         } catch (e: Exception) {
             Log.e(TAG, "Error shutting down TTSManager", e)
         }
+    }
+
+    @androidx.annotation.VisibleForTesting
+    internal fun resetCooldownsForTesting() {
+        spokenOffersHistory.clear()
+        lastSpokenOfferKey = null
+        lastSpokenTimestamp = 0L
+        lastSpokenText = null
+        lastSpokenTextTimestamp = 0L
     }
 }

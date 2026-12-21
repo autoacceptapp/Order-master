@@ -142,7 +142,8 @@ class OrderMasterApplication : Application() {
                 val debugFactory = try {
                     Class.forName("com.google.firebase.appcheck.debug.DebugAppCheckProviderFactory")
                         .getMethod("getInstance")
-                        .invoke(null) as AppCheckProviderFactory
+                        .invoke(null) as? AppCheckProviderFactory
+                        ?: PlayIntegrityAppCheckProviderFactory.getInstance()
                 } catch (t: Throwable) {
                     Log.w(TAG, "DebugAppCheckProviderFactory unavailable (${t.message}); falling back to Play Integrity")
                     PlayIntegrityAppCheckProviderFactory.getInstance()

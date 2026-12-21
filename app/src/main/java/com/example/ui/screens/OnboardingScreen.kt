@@ -63,11 +63,7 @@ import androidx.compose.ui.graphics.Color
 import com.example.AppSettings
 import com.example.TTSManager
 import com.example.ui.components.AppTutorialGuideDialog
-import com.example.ui.theme.DarkBackground
-import com.example.ui.theme.DarkElevatedSurface
-import com.example.ui.theme.DarkSurface
 import com.example.ui.theme.PrimaryEmerald
-import com.example.ui.theme.SurfaceStroke
 import java.util.Locale
 
 private data class OnboardingLanguageOption(
@@ -155,8 +151,8 @@ fun OnboardingScreen(
                     Brush.verticalGradient(
                         listOf(
                             PrimaryEmerald.copy(alpha = 0.11f),
-                            DarkBackground,
-                            DarkBackground
+                            MaterialTheme.colorScheme.background,
+                            MaterialTheme.colorScheme.background
                         )
                     )
                 )
@@ -176,7 +172,7 @@ fun OnboardingScreen(
 
                 Surface(
                     shape = RoundedCornerShape(22.dp),
-                    color = DarkElevatedSurface,
+                    color = MaterialTheme.colorScheme.surfaceVariant,
                     border = BorderStroke(1.5.dp, PrimaryEmerald.copy(alpha = 0.45f)),
                     shadowElevation = 6.dp,
                     modifier = Modifier.size(64.dp)
@@ -250,8 +246,8 @@ fun OnboardingScreen(
                     ).forEach { (stepNum, stepLabel) ->
                         Surface(
                             shape = RoundedCornerShape(12.dp),
-                            color = DarkSurface,
-                            border = BorderStroke(1.dp, SurfaceStroke.copy(alpha = 0.85f)),
+                            color = MaterialTheme.colorScheme.surface,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.85f)),
                             modifier = Modifier.weight(1f)
                         ) {
                             Column(
@@ -342,7 +338,7 @@ fun OnboardingScreen(
                             targetValue = if (isSelected) {
                                 PrimaryEmerald.copy(alpha = 0.14f)
                             } else {
-                                DarkSurface
+                                MaterialTheme.colorScheme.surface
                             },
                             label = "lang_bg_${option.code}"
                         )
@@ -350,7 +346,7 @@ fun OnboardingScreen(
                             targetValue = if (isSelected) {
                                 PrimaryEmerald
                             } else {
-                                SurfaceStroke.copy(alpha = 0.85f)
+                                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.85f)
                             },
                             label = "lang_border_${option.code}"
                         )
@@ -459,8 +455,8 @@ fun OnboardingScreen(
             // Bottom Action Bar: Interactive Demo + Primary Start CTA
             Surface(
                 shape = RoundedCornerShape(20.dp),
-                color = DarkSurface,
-                border = BorderStroke(1.dp, SurfaceStroke.copy(alpha = 0.85f)),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.85f)),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(
@@ -476,7 +472,7 @@ fun OnboardingScreen(
                             showDemoGuide = true
                         },
                         shape = RoundedCornerShape(14.dp),
-                        border = BorderStroke(1.dp, SurfaceStroke),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                         modifier = Modifier
                             .fillMaxWidth()

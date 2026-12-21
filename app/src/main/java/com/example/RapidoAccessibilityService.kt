@@ -2144,13 +2144,22 @@ open class RapidoAccessibilityService : AccessibilityService() {
 
             if (isTtsVoiceUnlocked) {
                 val firstInvalid = evaluatedOffers.first()
+                val invalidOfferKey = TTSManager.getOfferDeduplicationKey(firstInvalid.first)
                 if (isProMode || hasAnyActiveFilterEnabled) {
                     // Pro Mode / Custom Filters: Speak ONLY the exact rejection reason and ignore all else
-                    announceRideSkipped(firstInvalid.second.decisionReason, queueMode = TextToSpeech.QUEUE_FLUSH)
+                    announceRideSkipped(
+                        firstInvalid.second.decisionReason,
+                        queueMode = TextToSpeech.QUEUE_FLUSH,
+                        offerKey = invalidOfferKey
+                    )
                 } else {
                     val spoke = announceNewRide(firstInvalid.first, queueMode = TextToSpeech.QUEUE_ADD)
                     if (spoke) {
-                        announceRideSkipped(firstInvalid.second.decisionReason, queueMode = TextToSpeech.QUEUE_ADD)
+                        announceRideSkipped(
+                            firstInvalid.second.decisionReason,
+                            queueMode = TextToSpeech.QUEUE_ADD,
+                            offerKey = invalidOfferKey
+                        )
                     }
                 }
             }
@@ -3151,7 +3160,11 @@ open class RapidoAccessibilityService : AccessibilityService() {
                             evaluation = evaluation
                         )
                         broadcastLog("Order Confirmed Accepted! Fare ₹${fare.toInt()}")
-                        announceRideAccepted(evaluation.totalCurrency, evaluation.distanceKm)
+                        announceRideAccepted(
+                            evaluation.totalCurrency,
+                            evaluation.distanceKm,
+                            offerKey = TTSManager.getOfferDeduplicationKey(offer)
+                        )
                     }
                     AcceptanceState.REJECTED_OR_TAKEN -> {
                         lastProcessTime = SystemClock.elapsedRealtime()
@@ -4564,15 +4577,19 @@ open class RapidoAccessibilityService : AccessibilityService() {
     /**
      * Announces an order acceptance confirmation.
      */
-    fun announceRideAccepted(fare: Double?, distance: Double?) {
-        TTSManager.announceRideAccepted(this, fare, distance)
+    fun announceRideAccepted(fare: Double?, distance: Double?, offerKey: String? = null) {
+        TTSManager.announceRideAccepted(this, fare, distance, offerKey)
     }
 
     /**
      * Announces when an offer does not meet captain criteria.
      */
-    fun announceRideSkipped(reason: String, queueMode: Int = TextToSpeech.QUEUE_ADD) {
-        TTSManager.announceRideSkipped(this, reason, queueMode)
+    fun announceRideSkipped(
+        reason: String,
+        queueMode: Int = TextToSpeech.QUEUE_ADD,
+        offerKey: String? = null
+    ) {
+        TTSManager.announceRideSkipped(this, reason, queueMode, offerKey)
     }
 
     /**

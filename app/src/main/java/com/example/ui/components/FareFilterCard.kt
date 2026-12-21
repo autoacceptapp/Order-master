@@ -79,11 +79,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.ui.theme.CardGlassSurface
-import com.example.ui.theme.DarkElevatedSurface
-import com.example.ui.theme.DarkSurface
 import com.example.ui.theme.PrimaryEmerald
-import com.example.ui.theme.SurfaceStroke
 import kotlin.math.roundToInt
 
 /**
@@ -195,7 +191,7 @@ fun FareFilterCard(
             .alpha(if (effectivelyUnlocked) 1f else 0.85f),
         shape = RoundedCornerShape(20.dp),
         colors = CardDefaults.cardColors(
-            containerColor = if (isEnabled && effectivelyUnlocked) DarkSurface else CardGlassSurface.copy(alpha = 0.72f)
+            containerColor = if (isEnabled && effectivelyUnlocked) MaterialTheme.colorScheme.surface else MaterialTheme.colorScheme.surfaceContainerLow
         ),
         elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
         border = CardDefaults.outlinedCardBorder().copy(
@@ -203,12 +199,12 @@ fun FareFilterCard(
                 if (isEnabled && effectivelyUnlocked) {
                     listOf(
                         accentColor.copy(alpha = 0.55f),
-                        SurfaceStroke.copy(alpha = 0.7f)
+                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
                     )
                 } else {
                     listOf(
-                        SurfaceStroke.copy(alpha = 0.55f),
-                        SurfaceStroke.copy(alpha = 0.25f)
+                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f)
                     )
                 }
             )
@@ -240,7 +236,7 @@ fun FareFilterCard(
                                 if (isEnabled && effectivelyUnlocked) {
                                     accentColor.copy(alpha = 0.16f)
                                 } else {
-                                    DarkElevatedSurface
+                                    MaterialTheme.colorScheme.surfaceVariant
                                 }
                             )
                             .border(
@@ -248,7 +244,7 @@ fun FareFilterCard(
                                 if (isEnabled && effectivelyUnlocked) {
                                     accentColor.copy(alpha = 0.38f)
                                 } else {
-                                    SurfaceStroke.copy(alpha = 0.65f)
+                                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)
                                 },
                                 RoundedCornerShape(12.dp)
                             ),
@@ -603,10 +599,10 @@ fun FareFilterCard(
                             shape = RoundedCornerShape(12.dp),
                             colors = OutlinedTextFieldDefaults.colors(
                                 focusedBorderColor = accentColor,
-                                unfocusedBorderColor = SurfaceStroke,
+                                unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
                                 focusedLabelColor = accentColor,
-                                focusedContainerColor = DarkElevatedSurface.copy(alpha = 0.65f),
-                                unfocusedContainerColor = DarkElevatedSurface.copy(alpha = 0.4f),
+                                focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
                                 cursorColor = accentColor,
                                 errorBorderColor = MaterialTheme.colorScheme.error
                             )
@@ -690,7 +686,7 @@ fun FareFilterCard(
                                     },
                                     shape = RoundedCornerShape(10.dp),
                                     colors = FilterChipDefaults.filterChipColors(
-                                        containerColor = DarkElevatedSurface.copy(alpha = 0.7f),
+                                        containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
                                         labelColor = MaterialTheme.colorScheme.onSurface,
                                         selectedContainerColor = accentColor.copy(alpha = 0.22f),
                                         selectedLabelColor = accentColor
@@ -698,7 +694,7 @@ fun FareFilterCard(
                                     border = FilterChipDefaults.filterChipBorder(
                                         enabled = true,
                                         selected = isSelected,
-                                        borderColor = SurfaceStroke,
+                                        borderColor = MaterialTheme.colorScheme.outlineVariant,
                                         selectedBorderColor = accentColor
                                     ),
                                     modifier = Modifier.testTag("${testTag}_chip_${presetVal.toInt()}")

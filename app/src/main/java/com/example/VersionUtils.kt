@@ -28,11 +28,13 @@ data class SemVer(
         // SemVer 2.0.0 rule:
         // A normal version with no pre-release has higher precedence than a pre-release version.
         // E.g.: 1.0.0-alpha < 1.0.0, 1.0.0-rc.1 < 1.0.0
+        val preA = this.preRelease
+        val preB = other.preRelease
         return when {
-            this.preRelease == null && other.preRelease == null -> 0
-            this.preRelease == null && other.preRelease != null -> 1 // this is stable, other is pre-release
-            this.preRelease != null && other.preRelease == null -> -1 // this is pre-release, other is stable
-            else -> comparePreReleaseTokens(this.preRelease!!, other.preRelease!!)
+            preA == null && preB == null -> 0
+            preA == null && preB != null -> 1 // this is stable, other is pre-release
+            preA != null && preB == null -> -1 // this is pre-release, other is stable
+            else -> comparePreReleaseTokens(preA.orEmpty(), preB.orEmpty())
         }
     }
 

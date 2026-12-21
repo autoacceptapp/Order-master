@@ -71,11 +71,8 @@ import com.example.auth.GoogleAuthManager
 import androidx.compose.foundation.BorderStroke
 import com.example.ui.theme.AmberBright
 import com.example.ui.theme.BlueAccent
-import com.example.ui.theme.DarkElevatedSurface
-import com.example.ui.theme.DarkSurface
 import com.example.ui.theme.IndigoAccent
 import com.example.ui.theme.PrimaryEmerald
-import com.example.ui.theme.SurfaceStroke
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -221,8 +218,8 @@ fun GoogleSignInBottomSheet(
             // Benefits List
             Surface(
                 shape = RoundedCornerShape(20.dp),
-                color = DarkElevatedSurface,
-                border = BorderStroke(1.dp, SurfaceStroke.copy(alpha = 0.75f)),
+                color = MaterialTheme.colorScheme.surfaceVariant,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.75f)),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(

@@ -60,11 +60,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.ui.graphics.Brush
 import com.example.AppSettings
 import com.example.SupportedLanguage
-import com.example.ui.theme.DarkBackground
-import com.example.ui.theme.DarkElevatedSurface
-import com.example.ui.theme.DarkSurface
 import com.example.ui.theme.PrimaryEmerald
-import com.example.ui.theme.SurfaceStroke
 
 /**
  * Dedicated Splash & First-Launch Language Selection Screen for Order Master.
@@ -110,8 +106,8 @@ private fun LanguageSelectionView(
                 Brush.verticalGradient(
                     listOf(
                         PrimaryEmerald.copy(alpha = 0.10f),
-                        DarkBackground,
-                        DarkBackground
+                        MaterialTheme.colorScheme.background,
+                        MaterialTheme.colorScheme.background
                     )
                 )
             )
@@ -128,7 +124,7 @@ private fun LanguageSelectionView(
         ) {
             Surface(
                 shape = RoundedCornerShape(22.dp),
-                color = DarkElevatedSurface,
+                color = MaterialTheme.colorScheme.surfaceVariant,
                 border = BorderStroke(1.5.dp, PrimaryEmerald.copy(alpha = 0.45f)),
                 modifier = Modifier.size(64.dp)
             ) {
@@ -208,7 +204,7 @@ private fun LanguageSelectionView(
 
         // Bottom CTA Action Bar
         Surface(
-            color = DarkSurface,
+            color = MaterialTheme.colorScheme.surface,
             tonalElevation = 0.dp,
             shadowElevation = 8.dp,
             modifier = Modifier.fillMaxWidth()
@@ -216,7 +212,7 @@ private fun LanguageSelectionView(
             Column(modifier = Modifier.fillMaxWidth()) {
                 HorizontalDivider(
                     thickness = 1.dp,
-                    color = SurfaceStroke.copy(alpha = 0.75f)
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.75f)
                 )
                 Column(
                     modifier = Modifier
@@ -273,14 +269,14 @@ private fun LanguageCard(
     onSelect: () -> Unit
 ) {
     val borderColor by animateColorAsState(
-        targetValue = if (isSelected) PrimaryEmerald else SurfaceStroke.copy(alpha = 0.75f),
+        targetValue = if (isSelected) PrimaryEmerald else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.75f),
         label = "borderColor"
     )
     val containerColor by animateColorAsState(
         targetValue = if (isSelected) {
             PrimaryEmerald.copy(alpha = 0.14f)
         } else {
-            DarkSurface
+            MaterialTheme.colorScheme.surface
         },
         label = "containerColor"
     )
@@ -362,9 +358,9 @@ private fun LoadingSplashView(
             .background(
                 Brush.verticalGradient(
                     listOf(
-                        DarkBackground,
+                        MaterialTheme.colorScheme.background,
                         PrimaryEmerald.copy(alpha = 0.08f),
-                        DarkBackground
+                        MaterialTheme.colorScheme.background
                     )
                 )
             )
@@ -380,7 +376,7 @@ private fun LoadingSplashView(
         ) {
             Surface(
                 shape = RoundedCornerShape(26.dp),
-                color = DarkElevatedSurface,
+                color = MaterialTheme.colorScheme.surfaceVariant,
                 border = BorderStroke(1.5.dp, PrimaryEmerald.copy(alpha = 0.45f)),
                 shadowElevation = 10.dp,
                 modifier = Modifier.size(92.dp)

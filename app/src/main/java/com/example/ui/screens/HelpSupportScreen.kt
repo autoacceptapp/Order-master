@@ -110,9 +110,7 @@ import com.example.ui.components.CockpitSectionHeader
 import com.example.ui.components.CockpitStatusPill
 import com.example.ui.theme.AmberAccent
 import com.example.ui.theme.AmberBright
-import com.example.ui.theme.DarkSurface
 import com.example.ui.theme.PrimaryEmerald
-import com.example.ui.theme.SurfaceStroke
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -181,7 +179,7 @@ fun HelpSupportScreen(
             Card(
                 shape = RoundedCornerShape(20.dp),
                 colors = CardDefaults.cardColors(
-                    containerColor = DarkSurface
+                    containerColor = MaterialTheme.colorScheme.surface
                 ),
                 border = BorderStroke(1.dp, PrimaryEmerald.copy(alpha = 0.4f)),
                 elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
@@ -229,8 +227,8 @@ fun HelpSupportScreen(
         item {
             Card(
                 shape = RoundedCornerShape(18.dp),
-                colors = CardDefaults.cardColors(containerColor = DarkSurface),
-                border = BorderStroke(1.dp, SurfaceStroke),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(

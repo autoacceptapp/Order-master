@@ -235,9 +235,13 @@ fun ProfileScreen(
                                 .heightIn(min = 48.dp)
                                 .clip(RoundedCornerShape(12.dp))
                                 .clickable {
-                                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                    clipboard.setPrimaryClip(ClipData.newPlainText("Captain ID", customProfileId))
-                                    Toast.makeText(context, "Captain ID copied", Toast.LENGTH_SHORT).show()
+                                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                    if (clipboard != null) {
+                                        clipboard.setPrimaryClip(ClipData.newPlainText("Captain ID", customProfileId))
+                                        Toast.makeText(context, "Captain ID copied", Toast.LENGTH_SHORT).show()
+                                    } else {
+                                        Toast.makeText(context, "Clipboard unavailable", Toast.LENGTH_SHORT).show()
+                                    }
                                 }
                                 .testTag("profile_custom_id_card")
                         ) {
@@ -261,9 +265,13 @@ fun ProfileScreen(
                                 )
                                 IconButton(
                                     onClick = {
-                                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                        clipboard.setPrimaryClip(ClipData.newPlainText("Captain ID", customProfileId))
-                                        Toast.makeText(context, "Captain ID copied", Toast.LENGTH_SHORT).show()
+                                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                        if (clipboard != null) {
+                                            clipboard.setPrimaryClip(ClipData.newPlainText("Captain ID", customProfileId))
+                                            Toast.makeText(context, "Captain ID copied", Toast.LENGTH_SHORT).show()
+                                        } else {
+                                            Toast.makeText(context, "Clipboard unavailable", Toast.LENGTH_SHORT).show()
+                                        }
                                     },
                                     modifier = Modifier
                                         .size(48.dp)

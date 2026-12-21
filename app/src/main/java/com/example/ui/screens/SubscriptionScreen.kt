@@ -106,11 +106,7 @@ import com.example.ui.components.CockpitSectionHeader
 import com.example.ui.components.CockpitStatusPill
 import com.example.ui.theme.AmberAccent
 import com.example.ui.theme.AmberBright
-import com.example.ui.theme.CardGlassSurface
-import com.example.ui.theme.DarkElevatedSurface
-import com.example.ui.theme.DarkSurface
 import com.example.ui.theme.PrimaryEmerald
-import com.example.ui.theme.SurfaceStroke
 
 /**
  * SubscriptionScreen - Captain Store, Pass Management & Smart Dynamic Buttons.
@@ -349,7 +345,7 @@ fun SubscriptionScreen(
                             .testTag("verify_utr_entry_card"),
                         shape = RoundedCornerShape(18.dp),
                         colors = CardDefaults.cardColors(
-                            containerColor = DarkSurface
+                            containerColor = MaterialTheme.colorScheme.surface
                         ),
                         border = BorderStroke(1.dp, PrimaryEmerald.copy(alpha = 0.45f)),
                         elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
@@ -588,9 +584,9 @@ private fun WalletHeaderCard(
             .testTag("subscription_wallet_card"),
         shape = RoundedCornerShape(22.dp),
         colors = CardDefaults.cardColors(
-            containerColor = DarkSurface
+            containerColor = MaterialTheme.colorScheme.surface
         ),
-        border = BorderStroke(1.dp, SurfaceStroke),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
     ) {
         Box(
@@ -1068,7 +1064,7 @@ private fun PassCard(
             .testTag("pass_card_${passTier.id}"),
         shape = RoundedCornerShape(20.dp),
         colors = CardDefaults.cardColors(
-            containerColor = DarkSurface
+            containerColor = MaterialTheme.colorScheme.surface
         ),
         border = if (isWeekly) {
             BorderStroke(1.75.dp, AmberAccent.copy(alpha = 0.75f))
@@ -1077,7 +1073,7 @@ private fun PassCard(
         } else if (isRemoveAds) {
             BorderStroke(1.5.dp, Color(0xFF8B5CF6).copy(alpha = 0.75f))
         } else {
-            BorderStroke(1.dp, SurfaceStroke)
+            BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
         },
         elevation = CardDefaults.cardElevation(defaultElevation = if (isWeekly || isMonthly || isRemoveAds) 3.dp else 1.dp)
     ) {

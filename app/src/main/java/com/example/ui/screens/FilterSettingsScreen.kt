@@ -335,7 +335,8 @@ fun FilterSettingsScreen(
         )
     }
 
-    val currentLang = settingsState.voiceLanguage.trim().lowercase(Locale.ROOT)
+    val appLanguage by AppSettings.appLanguageFlow.collectAsState()
+    val currentLang = appLanguage.trim().lowercase(Locale.ROOT)
     val filterCopy = remember(currentLang) { getLocalizedFilterCopy(currentLang) }
     val activeSmartMode = remember(settingsState) { AppSettings.detectActiveSmartMode(settingsState) }
     val summaryLang = remember(currentLang) {

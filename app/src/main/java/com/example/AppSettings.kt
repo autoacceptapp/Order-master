@@ -756,6 +756,8 @@ object AppSettings {
         val hasSelectedLang = prefs.getBoolean(KEY_LANGUAGE_SELECTED, false) || prefs.contains(KEY_APP_LANGUAGE)
         val appLang = prefs.getString(KEY_APP_LANGUAGE, prefs.getString(KEY_VOICE_LANGUAGE, DEFAULT_VOICE_LANGUAGE))
             ?: DEFAULT_VOICE_LANGUAGE
+        val voiceLang = prefs.getString(KEY_VOICE_LANGUAGE, appLang)
+            ?: appLang
         val onboardingCompleted = prefs.getBoolean(KEY_ONBOARDING_COMPLETED, false)
         val homeTutorialCompleted = prefs.getBoolean(KEY_HOME_TUTORIAL_COMPLETED, false)
         val speechRate = prefs.getFloat(KEY_SPEECH_RATE, DEFAULT_SPEECH_RATE)
@@ -769,7 +771,7 @@ object AppSettings {
         // Sync local UI fields onto current SettingsState
         _settingsState.update {
             it.copy(
-                voiceLanguage = appLang,
+                voiceLanguage = voiceLang,
                 speechRate = speechRate,
                 speechPitch = speechPitch
             )
@@ -1470,11 +1472,24 @@ object AppSettings {
     }
 
     fun getVoiceLanguage(context: Context): String {
-        return getAppLanguage(context)
+        val prefs = getPrefs(context)
+        val fallback = getAppLanguage(context)
+        return prefs.getString(KEY_VOICE_LANGUAGE, fallback) ?: fallback
     }
 
     fun setVoiceLanguage(context: Context, language: String) {
-        setAppLanguage(context, language)
+        val cleanCode = language.trim().lowercase(Locale.ROOT).ifBlank { DEFAULT_VOICE_LANGUAGE }
+        _settingsState.update { it.copy(voiceLanguage = cleanCode) }
+        persistLocalUiPref(context, KEY_VOICE_LANGUAGE) {
+            putString(KEY_VOICE_LANGUAGE, cleanCode)
+        }
+        try {
+            TTSManager.setLanguage(context, cleanCode)
+            TTSManager.applySettings(context)
+            TTSManager.speakGreeting(context, cleanCode)
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to update TTS settings on voice language change: ${e.message}")
+        }
     }
 
     fun isOnboardingCompleted(context: Context): Boolean {

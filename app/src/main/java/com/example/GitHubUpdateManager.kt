@@ -212,7 +212,9 @@ object GitHubUpdateManager {
                 errorBodyText = mocked.body.takeIf { it.isNotBlank() }
             } else {
                 val url = URL(LATEST_RELEASE_API_URL)
-                connection = (url.openConnection() as HttpURLConnection).apply {
+                val httpConn = (url.openConnection() as? HttpURLConnection)
+                    ?: throw java.io.IOException("Unsupported URL protocol for GitHub release API")
+                connection = httpConn.apply {
                     requestMethod = "GET"
                     connectTimeout = 15000
                     readTimeout = 20000
@@ -519,7 +521,9 @@ object GitHubUpdateManager {
 
         var conn: HttpURLConnection? = null
         return try {
-            conn = (URL(LATEST_RELEASE_WEB_URL).openConnection() as HttpURLConnection).apply {
+            val headConn = (URL(LATEST_RELEASE_WEB_URL).openConnection() as? HttpURLConnection)
+                ?: return null
+            conn = headConn.apply {
                 requestMethod = "HEAD"
                 instanceFollowRedirects = false
                 connectTimeout = 10000
@@ -531,7 +535,9 @@ object GitHubUpdateManager {
             parseTagFromReleaseRedirectUrl(location) ?: run {
                 if (code !in 300..399) {
                     conn.disconnect()
-                    val getConn = (URL(LATEST_RELEASE_WEB_URL).openConnection() as HttpURLConnection).apply {
+                    val getConn = (URL(LATEST_RELEASE_WEB_URL).openConnection() as? HttpURLConnection)
+                        ?: return@run null
+                    getConn.apply {
                         requestMethod = "GET"
                         instanceFollowRedirects = true
                         connectTimeout = 10000

@@ -2903,4 +2903,116 @@ class AuditRegressionTest {
         assertTrue(snapshot.efficiencyScore in 0..100)
         assertNotNull(snapshot.marketDemandStatus)
     }
+
+    @Test
+    fun `TTSManager deduplication key ignores minor GPS distance flicker on same ride`() {
+        TTSManager.resetCooldownsForTesting()
+        assertTrue(TTSManager.OFFER_COOLDOWN_MS >= 30_000L)
+
+        val scan1 = ParsedRideOffer(
+            totalFare = 120.0,
+            pickupDistanceKm = 1.2,
+            dropDistanceKm = 4.5,
+            targetOffer = TargetRideOffer(
+                fare = 120.0,
+                pickupDistance = 1.2,
+                pickupLocation = "MG Road • Near Metro",
+                dropDistance = 4.5,
+                dropLocation = "Indiranagar • 100ft Rd"
+            )
+        )
+        val scan2Jitter = ParsedRideOffer(
+            totalFare = 120.0,
+            pickupDistanceKm = 1.3,
+            dropDistanceKm = 4.4,
+            targetOffer = TargetRideOffer(
+                fare = 120.0,
+                pickupDistance = 1.3,
+                pickupLocation = "MG Road • Pillar 12",
+                dropDistance = 4.4,
+                dropLocation = "Indiranagar • Main Gate"
+            )
+        )
+        val differentDrop = ParsedRideOffer(
+            totalFare = 120.0,
+            pickupDistanceKm = 1.2,
+            dropDistanceKm = 4.5,
+            targetOffer = TargetRideOffer(
+                fare = 120.0,
+                pickupDistance = 1.2,
+                pickupLocation = "MG Road",
+                dropDistance = 4.5,
+                dropLocation = "Koramangala"
+            )
+        )
+
+        val key1 = TTSManager.getOfferDeduplicationKey(scan1)
+        val key2 = TTSManager.getOfferDeduplicationKey(scan2Jitter)
+        val key3 = TTSManager.getOfferDeduplicationKey(differentDrop)
+
+        assertEquals(key1, key2)
+        assertTrue(key1 != key3)
+
+        // First announcement passes; jittered repeat is suppressed
+        assertTrue(TTSManager.shouldAnnounceOffer(key1))
+        assertFalse(TTSManager.shouldAnnounceOffer(key2))
+        assertTrue(TTSManager.shouldAnnounceOffer(key3))
+
+        // No-landmark offers bucket 0.1 km GPS jitter to 0.5 km steps
+        val raw1 = ParsedRideOffer(totalFare = 90.0, pickupDistanceKm = 1.1)
+        val raw2 = ParsedRideOffer(totalFare = 90.0, pickupDistanceKm = 1.2)
+        assertEquals(
+            TTSManager.getOfferDeduplicationKey(raw1),
+            TTSManager.getOfferDeduplicationKey(raw2)
+        )
+    }
+
+    @Test
+    fun `TTSManager suppresses duplicate skipped and accepted announcements per offerKey`() {
+        TTSManager.resetCooldownsForTesting()
+        val futureExpiry = System.currentTimeMillis() + 3_600_000L
+        LicenseManager.resetStateForTesting(context)
+        LicenseManager.saveAuthoritativeLicensingCache(
+            context = context,
+            passTier = null,
+            passExpiry = 0L,
+            trialClaimed = System.currentTimeMillis() - 10_000L,
+            trialExpiry = futureExpiry,
+            trialUsed = true
+        )
+        LicenseManager.refreshAccessStatus(context)
+        AppSettings.setVoiceAnnouncerEnabled(context, true)
+        AppSettings.setVoiceLanguage(context, "hinglish")
+
+        val offerKey = "fare_45_p_mgroad_d_station"
+        assertFalse(TTSManager.isOfferInCooldown("skip_$offerKey"))
+        TTSManager.announceRideSkipped(context, "REJECTED: Fare ₹45 < Min Limit ₹60", offerKey = offerKey)
+        assertTrue(TTSManager.isOfferInCooldown("skip_$offerKey"))
+
+        assertFalse(TTSManager.isOfferInCooldown("accept_$offerKey"))
+        TTSManager.announceRideAccepted(context, 45.0, 1.2, offerKey = offerKey)
+        assertTrue(TTSManager.isOfferInCooldown("accept_$offerKey"))
+    }
+
+    @Test
+    fun `setVoiceLanguage updates TTS language without changing app language`() {
+        AppSettings.setAppLanguage(context, "en")
+        assertEquals("en", AppSettings.getAppLanguage(context))
+        assertEquals("en", AppSettings.appLanguageFlow.value)
+        assertEquals("en", AppSettings.getVoiceLanguage(context))
+
+        AppSettings.setVoiceLanguage(context, "hi")
+        assertEquals("hi", AppSettings.getVoiceLanguage(context))
+        assertEquals("hi", AppSettings.settingsState.value.voiceLanguage)
+        // App/Filter UI language must stay unchanged
+        assertEquals("en", AppSettings.getAppLanguage(context))
+        assertEquals("en", AppSettings.appLanguageFlow.value)
+
+        // Survives re-init
+        AppSettings.init(context)
+        assertEquals("en", AppSettings.getAppLanguage(context))
+        assertEquals("en", AppSettings.appLanguageFlow.value)
+        assertEquals("hi", AppSettings.getVoiceLanguage(context))
+        assertEquals("hi", AppSettings.settingsState.value.voiceLanguage)
+    }
 }
