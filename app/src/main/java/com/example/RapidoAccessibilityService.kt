@@ -106,6 +106,8 @@ open class RapidoAccessibilityService : AccessibilityService() {
         const val FREE_MODE_MAX_ACCEPT_DELAY_MS = 2000L
         const val PRO_MODE_MIN_ACCEPT_DELAY_MS = 300L
         const val PRO_MODE_MAX_ACCEPT_DELAY_MS = 800L
+        const val FREE_MODE_POST_CLICK_VERIFY_DELAY_MS = 120L
+        const val ACCESSIBILITY_NOTIFICATION_TIMEOUT_MS = 120L
         const val TAP_JITTER_MAX_PX = 8f
         const val MIN_TAP_DURATION_MS = 45L
         const val MAX_TAP_DURATION_MS = 80L
@@ -805,7 +807,7 @@ open class RapidoAccessibilityService : AccessibilityService() {
                     AccessibilityEvent.TYPE_VIEW_CLICKED or
                     AccessibilityEvent.TYPE_WINDOWS_CHANGED
             info.feedbackType = AccessibilityServiceInfo.FEEDBACK_GENERIC
-            info.notificationTimeout = 50L
+            info.notificationTimeout = ACCESSIBILITY_NOTIFICATION_TIMEOUT_MS
             info.flags = AccessibilityServiceInfo.DEFAULT or
                     AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS or
                     AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS or
@@ -2753,7 +2755,7 @@ open class RapidoAccessibilityService : AccessibilityService() {
                     recycleNode(safeChildAccept)
                 }
             } else if (clicked) {
-                val verificationDelay = if (isPro) 50L else 450L
+                val verificationDelay = if (isPro) 50L else FREE_MODE_POST_CLICK_VERIFY_DELAY_MS
                 delay(verificationDelay)
                 val postClickWindows = getAllRootWindows()
                 var stillPresent = false
@@ -2918,36 +2920,39 @@ open class RapidoAccessibilityService : AccessibilityService() {
             val screenHeightPx = screenHFloat.toInt()
             val targetPkg = getEffectiveTargetPackage()
 
-            var isOverlayTarget = isApplicationOverlayWindow(retainedAcceptNode)
+            var isOverlayTarget = false
             var hasVisibleTargetWindow = false
             val screenRectFast = Rect(0, 0, screenWidthPx.coerceAtLeast(1), screenHeightPx.coerceAtLeast(1))
 
-            // Fast Path: if the retained accept node refreshes cleanly with valid on-screen bounds,
-            // dispatch the click immediately WITHOUT invoking getAllRootWindows() or re-parsing cards!
-            if (retainedAcceptNode != null) {
-                val refreshedOk = try {
-                    retainedAcceptNode.refresh()
-                } catch (_: Exception) {
-                    false
-                }
-                if (refreshedOk && retainedAcceptNode.isEnabled) {
-                    val refreshedBounds = Rect()
-                    retainedAcceptNode.getBoundsInScreen(refreshedBounds)
-                    val isWithinCard = liveCardBounds.isEmpty ||
-                        (refreshedBounds.centerY() in (liveCardBounds.top - 10)..(liveCardBounds.bottom + 10))
-                    val isVisibleOnScreen = !refreshedBounds.isEmpty && Rect.intersects(refreshedBounds, screenRectFast)
-                    if (isWithinCard && isVisibleOnScreen) {
-                        hasVisibleTargetWindow = true
-                        clicked = tryAcceptUsingTargetNode(
-                            targetNode = retainedAcceptNode,
-                            liveCardBounds = liveCardBounds,
-                            candidateWindows = emptyList(),
-                            targetPkg = targetPkg,
-                            screenWidthPx = screenWidthPx,
-                            screenHeightPx = screenHeightPx,
-                            isOverlayTarget = isOverlayTarget,
-                            allowForegroundBring = false
-                        )
+            // Fast Path: execute strictly on Dispatchers.Default so refresh(), ACTION_CLICK,
+            // and any verification IPC never block the Main thread (UI or floating bubble).
+            withContext(Dispatchers.Default) {
+                isOverlayTarget = isApplicationOverlayWindow(retainedAcceptNode)
+                if (retainedAcceptNode != null) {
+                    val refreshedOk = try {
+                        retainedAcceptNode.refresh()
+                    } catch (_: Exception) {
+                        false
+                    }
+                    if (refreshedOk && retainedAcceptNode.isEnabled) {
+                        val refreshedBounds = Rect()
+                        retainedAcceptNode.getBoundsInScreen(refreshedBounds)
+                        val isWithinCard = liveCardBounds.isEmpty ||
+                            (refreshedBounds.centerY() in (liveCardBounds.top - 10)..(liveCardBounds.bottom + 10))
+                        val isVisibleOnScreen = !refreshedBounds.isEmpty && Rect.intersects(refreshedBounds, screenRectFast)
+                        if (isWithinCard && isVisibleOnScreen) {
+                            hasVisibleTargetWindow = true
+                            clicked = tryAcceptUsingTargetNode(
+                                targetNode = retainedAcceptNode,
+                                liveCardBounds = liveCardBounds,
+                                candidateWindows = emptyList(),
+                                targetPkg = targetPkg,
+                                screenWidthPx = screenWidthPx,
+                                screenHeightPx = screenHeightPx,
+                                isOverlayTarget = isOverlayTarget,
+                                allowForegroundBring = false
+                            )
+                        }
                     }
                 }
             }
@@ -3069,7 +3074,7 @@ open class RapidoAccessibilityService : AccessibilityService() {
                                 clicked = gestureDispatched || clicked
                             }
                         } else if (clicked) {
-                            val verificationDelay = if (isPro) 50L else 450L
+                            val verificationDelay = if (isPro) 50L else FREE_MODE_POST_CLICK_VERIFY_DELAY_MS
                             delay(verificationDelay)
                             val postClickWindows = getAllRootWindows()
                             var stillPresent = false

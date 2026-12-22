@@ -1753,6 +1753,11 @@ class AuditRegressionTest {
                     "Runtime eventTypes must include TYPE_WINDOWS_CHANGED",
                     (info.eventTypes and AccessibilityEvent.TYPE_WINDOWS_CHANGED) != 0
                 )
+                assertEquals(
+                    "Runtime notificationTimeout must throttle continuous non-offer content events to 120ms",
+                    120L,
+                    info.notificationTimeout
+                )
             }
 
             // Arbitrary foreground packages must be permitted for TYPE_WINDOWS_CHANGED
@@ -1911,7 +1916,7 @@ class AuditRegressionTest {
     }
 
     @Test
-    fun `tryAcceptUsingTargetNode skips 450ms wait on Compose blank viewId buttons and preserves 450ms check on authoritative viewId`() = runBlocking {
+    fun `tryAcceptUsingTargetNode skips 120ms wait on Compose blank viewId buttons and uses 120ms check on authoritative viewId`() = runBlocking {
         var gestureCalls = 0
         val service = object : RapidoAccessibilityService() {
             override fun getAllRootWindows(): List<AccessibilityNodeInfo> = emptyList()
@@ -1924,7 +1929,7 @@ class AuditRegressionTest {
 
         val cardBounds = Rect(40, 200, 1040, 900)
 
-        // 1. Jetpack Compose / anonymous button (blank viewIdResourceName): immediate gesture without 450ms wait
+        // 1. Jetpack Compose / anonymous button (blank viewIdResourceName): immediate gesture without 120ms wait
         @Suppress("DEPRECATION")
         val composeButton = AccessibilityNodeInfo.obtain().apply {
             text = "Accept"
@@ -1947,11 +1952,11 @@ class AuditRegressionTest {
         val composeElapsedMs = (System.nanoTime() / 1_000_000L) - composeStartMs
         assertTrue("Compose button accept must return true", composeClicked)
         assertEquals("Compose button must immediately dispatch gesture once", 1, gestureCalls)
-        assertTrue("Compose path must skip the 450ms wait (elapsed=${composeElapsedMs}ms)", composeElapsedMs < 400L)
+        assertTrue("Compose path must skip the 120ms wait (elapsed=${composeElapsedMs}ms)", composeElapsedMs < 100L)
         assertFalse("FloatingOverlayService must not remain untouchable", FloatingOverlayService.isTemporarilyUntouchable())
 
         // 2. Authoritative non-blank viewIdResourceName where ACTION_CLICK returns true:
-        // performs 450ms verification and skips duplicate gesture when card/offer disappeared
+        // performs crisp 120ms verification (down from 450ms) and skips duplicate gesture when card/offer disappeared
         @Suppress("DEPRECATION")
         val xmlAcceptButton = AccessibilityNodeInfo.obtain().apply {
             text = "Accept"
@@ -1979,7 +1984,10 @@ class AuditRegressionTest {
         val xmlElapsedMs = (System.nanoTime() / 1_000_000L) - xmlStartMs
         assertTrue("Authoritative viewId ACTION_CLICK=true must succeed", xmlClicked)
         assertEquals("Authoritative viewId path with empty postClickWindows should not dispatch fallback gesture", 1, gestureCalls)
-        assertTrue("Authoritative viewId path must preserve 450ms verification wait (elapsed=${xmlElapsedMs}ms)", xmlElapsedMs >= 400L)
+        assertTrue(
+            "Authoritative viewId path must wait ~120ms instead of 450ms (elapsed=${xmlElapsedMs}ms)",
+            xmlElapsedMs >= 100L && xmlElapsedMs < 350L
+        )
     }
 
     @Test
