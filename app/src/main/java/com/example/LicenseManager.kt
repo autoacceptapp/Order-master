@@ -2372,9 +2372,10 @@ object LicenseManager {
                             "Action $actionType hit PERMISSION_DENIED due to active cooldown (${remainingMs}ms remaining)."
                         )
                     } else if (!userDocExists || userDocId != currentUser.uid) {
+                        docInitAttempted.set(false)
                         Log.w(
                             TAG,
-                            "Action $actionType hit PERMISSION_DENIED: profile document missing or non-canonical (exists=$userDocExists, docId=$userDocId, uid=${currentUser.uid})."
+                            "Action $actionType hit PERMISSION_DENIED: profile document missing or non-canonical (exists=$userDocExists, docId=$userDocId, uid=${currentUser.uid}). Marked INIT_PROFILE retryable."
                         )
                     } else {
                         Log.e(
@@ -2946,7 +2947,14 @@ object LicenseManager {
                                     ?.trim()
                                     ?.takeIf { it.isNotBlank() }
                                     ?: customUserId
-                                updateResolvedUserDocId(resolvedDocId)
+                                val previousActiveUid = synchronized(authLock) { activeUserDocUid }
+                                val previousResolvedDocId = resolvedUserDocId?.takeIf { it.isNotBlank() }
+                                val isSameAccountSession = previousActiveUid == customUserId ||
+                                    (previousActiveUid != null && previousActiveUid == previousResolvedDocId)
+
+                                if (isSameAccountSession || previousActiveUid == null) {
+                                    updateResolvedUserDocId(resolvedDocId)
+                                }
 
                                 val hasPointsInActionDoc = actionDoc?.contains("pointsBalance") == true
                                 val parsedPoints = if (hasPointsInActionDoc) {
@@ -2972,36 +2980,34 @@ object LicenseManager {
                                     trialUsedInActionDoc = trialUsedInActionDoc
                                 )
 
-                                if (resolvedDocId != customUserId) {
-                                    val shouldSwitch = synchronized(authLock) {
-                                        activeUserDocUid == customUserId
-                                    }
-                                    if (shouldSwitch) {
-                                        Log.i(TAG, "INIT_PROFILE resolved in-place user document users/$resolvedDocId; switching listener.")
-                                        val resolvedReg = db.collection(COLL_USERS)
-                                            .document(resolvedDocId)
-                                            .addSnapshotListener { resolvedSnap, resolvedErr ->
-                                                if (resolvedErr != null) {
-                                                    Log.w(TAG, "Resolved user snapshot listener error on users/$resolvedDocId: ${resolvedErr.message}")
-                                                    hasLoadedLicensing = true
-                                                    refreshAccessStatus()
-                                                    return@addSnapshotListener
-                                                }
-                                                if (resolvedSnap != null && resolvedSnap.exists()) {
-                                                    handleExistingUserSnapshot(resolvedSnap)
-                                                } else {
-                                                    hasLoadedLicensing = true
-                                                    refreshAccessStatus()
-                                                }
+                                // Switch snapshot listener whenever the active listener doc differs from resolvedDocId
+                                // (covers both fallback -> canonical users/{customUserId} migration and in-place fallback resolution).
+                                if (isSameAccountSession && previousActiveUid != resolvedDocId) {
+                                    Log.i(TAG, "INIT_PROFILE resolved user document users/$resolvedDocId (was users/$previousActiveUid); switching listener.")
+                                    val resolvedReg = db.collection(COLL_USERS)
+                                        .document(resolvedDocId)
+                                        .addSnapshotListener { resolvedSnap, resolvedErr ->
+                                            if (resolvedErr != null) {
+                                                Log.w(TAG, "Resolved user snapshot listener error on users/$resolvedDocId: ${resolvedErr.message}")
+                                                hasLoadedLicensing = true
+                                                refreshAccessStatus()
+                                                return@addSnapshotListener
                                             }
-                                        synchronized(authLock) {
-                                            if (activeUserDocUid == customUserId || activeUserDocUid == resolvedDocId) {
-                                                userDocListener?.remove()
-                                                userDocListener = resolvedReg
-                                                activeUserDocUid = resolvedDocId
+                                            if (resolvedSnap != null && resolvedSnap.exists()) {
+                                                handleExistingUserSnapshot(resolvedSnap)
                                             } else {
-                                                resolvedReg.remove()
+                                                hasLoadedLicensing = true
+                                                refreshAccessStatus()
                                             }
+                                        }
+                                    synchronized(authLock) {
+                                        val currentActive = activeUserDocUid
+                                        if (currentActive == previousActiveUid || currentActive == customUserId || currentActive == resolvedDocId) {
+                                            userDocListener?.remove()
+                                            userDocListener = resolvedReg
+                                            activeUserDocUid = resolvedDocId
+                                        } else {
+                                            resolvedReg.remove()
                                         }
                                     }
                                 }
@@ -3058,7 +3064,8 @@ object LicenseManager {
                             if (fallbackDoc != null && fallbackDoc.exists() && fallbackDoc.id != customUserId) {
                                 val resolvedId = fallbackDoc.id
                                 updateResolvedUserDocId(resolvedId)
-                                Log.i(TAG, "Resolved in-place user document $resolvedId via firebaseUid fallback for $customUserId")
+                                Log.i(TAG, "Resolved non-canonical user document $resolvedId via firebaseUid fallback for $customUserId; displaying immediately and dispatching INIT_PROFILE for canonical migration.")
+                                handleExistingUserSnapshot(fallbackDoc)
                                 val fallbackReg = fallbackDoc.reference.addSnapshotListener { fbSnap, fbErr ->
                                     if (fbErr != null) {
                                         Log.w(TAG, "Fallback user snapshot listener error: ${fbErr.message}")
@@ -3072,14 +3079,19 @@ object LicenseManager {
                                         dispatchInitProfileOnce()
                                     }
                                 }
+                                var attachedFallback = false
                                 synchronized(authLock) {
                                     if (activeUserDocUid == customUserId || activeUserDocUid == resolvedId) {
                                         userDocListener?.remove()
                                         userDocListener = fallbackReg
                                         activeUserDocUid = resolvedId
+                                        attachedFallback = true
                                     } else {
                                         fallbackReg.remove()
                                     }
+                                }
+                                if (attachedFallback) {
+                                    dispatchInitProfileOnce()
                                 }
                             } else {
                                 dispatchInitProfileOnce()
