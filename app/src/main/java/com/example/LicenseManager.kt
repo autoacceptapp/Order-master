@@ -2138,6 +2138,33 @@ object LicenseManager {
         return "Action $actionType failed on server."
     }
 
+    /**
+     * Classifies a `PERMISSION_DENIED` failure from `pending_actions.add()` into:
+     * - Case A: Genuine active rate-limit cooldown (`remainingCooldownMs > 0L`)
+     * - Case B: Missing or non-canonical user profile document (`!userDocExists || userDocId != uid`)
+     * - Case C: Other server security rule / schema rejection (must NOT trigger a fake local cooldown)
+     */
+    @VisibleForTesting
+    internal fun resolvePermissionDeniedErrorMessage(
+        actionType: String,
+        uid: String,
+        userDocExists: Boolean,
+        userDocId: String?,
+        remainingCooldownMs: Long,
+        exceptionCode: String? = null,
+        exceptionMessage: String? = null
+    ): String {
+        if (remainingCooldownMs > 0L) {
+            val waitSeconds = ((remainingCooldownMs + 999L) / 1000L).coerceAtLeast(1L)
+            return "Please wait ${waitSeconds}s before trying again."
+        }
+        if (!userDocExists || userDocId.isNullOrBlank() || userDocId != uid) {
+            return "Your account profile is not initialized or synced at users/$uid yet. Please wait a moment, reopen the app to sync, or contact support."
+        }
+        val codePart = exceptionCode?.takeIf { it.isNotBlank() }?.let { " ($it)" } ?: ""
+        return "Request $actionType was rejected by server security rules$codePart. Please ensure you are using the official app version and try again."
+    }
+
     @VisibleForTesting
     internal fun evaluateActionQueueSnapshot(
         actionType: String,
@@ -2316,21 +2343,48 @@ object LicenseManager {
                             IllegalStateException(SILENT_PROFILE_UPDATE_DEFERRED_MESSAGE, e)
                         )
                     }
-                    Log.w(TAG, "Action $actionType hit PERMISSION_DENIED on add; syncing lastActionTime and enforcing local cooldown.")
+                    var userDocExists = false
+                    var userDocId: String? = null
                     try {
                         val userSnap = resolveUserDocumentSnapshot(db, currentUser.uid)
                         if (userSnap != null && userSnap.exists()) {
+                            userDocExists = true
+                            userDocId = userSnap.id
                             val lastActionMs = extractServerTimestampMs(userSnap.get("lastActionTime"))
                             updateLastActionCooldownFromServerTimestamp(lastActionMs)
                         }
                     } catch (syncErr: Exception) {
                         Log.w(TAG, "Failed syncing lastActionTime after PERMISSION_DENIED: ${syncErr.message}")
                     }
-                    if (computeActionCooldownRemainingMs() == 0L) {
-                        recordActionTerminalCompletion(actionType = actionType)
+                    val remainingMs = computeActionCooldownRemainingMs()
+                    val errorMsg = resolvePermissionDeniedErrorMessage(
+                        actionType = actionType,
+                        uid = currentUser.uid,
+                        userDocExists = userDocExists,
+                        userDocId = userDocId,
+                        remainingCooldownMs = remainingMs,
+                        exceptionCode = e.code.name,
+                        exceptionMessage = e.message
+                    )
+                    if (remainingMs > 0L) {
+                        Log.w(
+                            TAG,
+                            "Action $actionType hit PERMISSION_DENIED due to active cooldown (${remainingMs}ms remaining)."
+                        )
+                    } else if (!userDocExists || userDocId != currentUser.uid) {
+                        Log.w(
+                            TAG,
+                            "Action $actionType hit PERMISSION_DENIED: profile document missing or non-canonical (exists=$userDocExists, docId=$userDocId, uid=${currentUser.uid})."
+                        )
+                    } else {
+                        Log.e(
+                            TAG,
+                            "Action $actionType hit non-cooldown PERMISSION_DENIED (code=${e.code}, message=${e.message}). Local cooldown not started.",
+                            e
+                        )
                     }
                     return@withContext Result.failure(
-                        IllegalStateException(ACTION_COOLDOWN_FRIENDLY_MESSAGE, e)
+                        IllegalStateException(errorMsg, e)
                     )
                 } else {
                     Log.e(TAG, "Failed to submit action $actionType to $COLL_PENDING_ACTIONS: ${e.message}", e)

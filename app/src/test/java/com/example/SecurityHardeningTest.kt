@@ -1644,6 +1644,91 @@ class SecurityHardeningTest {
     }
 
     @Test
+    fun permissionDeniedClassificationDistinguishesCooldownMissingDocAndRuleRejection() {
+        val uid = "uid_canonical_123"
+
+        // Case A: Active cooldown (remainingMs > 0L) returns clear cooldown wait message
+        LicenseManager.resetStateForTesting(context)
+        val nowServer = 1_900_000_000_000L
+        val nowElapsed = 7_000_000L
+        LicenseManager.updateLastActionCooldownFromServerTimestamp(
+            lastActionServerMs = nowServer - 10_000L,
+            nowServerMs = nowServer,
+            nowElapsed = nowElapsed
+        )
+        val remainingMs = LicenseManager.computeActionCooldownRemainingMs(nowElapsed)
+        assertEquals(3_500L, remainingMs)
+        val cooldownMsg = LicenseManager.resolvePermissionDeniedErrorMessage(
+            actionType = "CLAIM_TRIAL",
+            uid = uid,
+            userDocExists = true,
+            userDocId = uid,
+            remainingCooldownMs = remainingMs,
+            exceptionCode = "PERMISSION_DENIED",
+            exceptionMessage = "Missing or insufficient permissions."
+        )
+        assertTrue("Expected wait seconds in cooldown message, got: $cooldownMsg", cooldownMsg.contains("4s"))
+        assertTrue("Expected retry-later wording, got: $cooldownMsg", cooldownMsg.contains("before trying again", ignoreCase = true))
+        // Synced cooldown remains 3_500L (not overwritten with a fresh 13_500L anchor)
+        assertEquals(3_500L, LicenseManager.computeActionCooldownRemainingMs(nowElapsed))
+
+        // Case B1: Missing user doc -> no cooldown triggered, returns profile sync error
+        LicenseManager.resetStateForTesting(context)
+        val missingDocMsg = LicenseManager.resolvePermissionDeniedErrorMessage(
+            actionType = "CLAIM_TRIAL",
+            uid = uid,
+            userDocExists = false,
+            userDocId = null,
+            remainingCooldownMs = LicenseManager.computeActionCooldownRemainingMs(nowElapsed),
+            exceptionCode = "PERMISSION_DENIED",
+            exceptionMessage = "Missing or insufficient permissions."
+        )
+        assertEquals(0L, LicenseManager.getLastActionCompletedAtMsForTesting())
+        assertEquals(0L, LicenseManager.computeActionCooldownRemainingMs(nowElapsed))
+        assertTrue("Expected users/$uid in missing doc error, got: $missingDocMsg", missingDocMsg.contains("users/$uid"))
+        assertFalse("Missing doc error must not show misleading cooldown text", missingDocMsg.contains("before trying again", ignoreCase = true))
+
+        // Case B2: Non-canonical user doc ID (userSnap.id != uid) -> no cooldown triggered, returns profile sync error
+        LicenseManager.resetStateForTesting(context)
+        val nonCanonicalMsg = LicenseManager.resolvePermissionDeniedErrorMessage(
+            actionType = "PURCHASE_PASS",
+            uid = uid,
+            userDocExists = true,
+            userDocId = "legacy_hw_doc_id",
+            remainingCooldownMs = LicenseManager.computeActionCooldownRemainingMs(nowElapsed),
+            exceptionCode = "PERMISSION_DENIED",
+            exceptionMessage = "Missing or insufficient permissions."
+        )
+        assertEquals(0L, LicenseManager.getLastActionCompletedAtMsForTesting())
+        assertEquals(0L, LicenseManager.computeActionCooldownRemainingMs(nowElapsed))
+        assertTrue("Expected users/$uid in non-canonical doc error, got: $nonCanonicalMsg", nonCanonicalMsg.contains("users/$uid"))
+        assertFalse("Non-canonical doc error must not show misleading cooldown text", nonCanonicalMsg.contains("before trying again", ignoreCase = true))
+
+        // Case C: Valid canonical doc + remainingMs == 0L -> no 13.5s cooldown loop, returns security rule rejection message
+        LicenseManager.resetStateForTesting(context)
+        val ruleRejectedMsg = LicenseManager.resolvePermissionDeniedErrorMessage(
+            actionType = "SUBMIT_UTR",
+            uid = uid,
+            userDocExists = true,
+            userDocId = uid,
+            remainingCooldownMs = LicenseManager.computeActionCooldownRemainingMs(nowElapsed),
+            exceptionCode = "PERMISSION_DENIED",
+            exceptionMessage = "Missing or insufficient permissions."
+        )
+        assertEquals(0L, LicenseManager.getLastActionCompletedAtMsForTesting())
+        assertEquals(0L, LicenseManager.computeActionCooldownRemainingMs(nowElapsed))
+        assertFalse(
+            "Rule rejection must not return misleading cooldown message, got: $ruleRejectedMsg",
+            ruleRejectedMsg == LicenseManager.ACTION_COOLDOWN_FRIENDLY_MESSAGE ||
+                ruleRejectedMsg.contains("wait a few seconds", ignoreCase = true) ||
+                ruleRejectedMsg.contains("before trying again", ignoreCase = true)
+        )
+        assertTrue("Expected actionType in rejection message, got: $ruleRejectedMsg", ruleRejectedMsg.contains("SUBMIT_UTR"))
+        assertTrue("Expected security rules wording in rejection message, got: $ruleRejectedMsg", ruleRejectedMsg.contains("security rules", ignoreCase = true))
+        assertTrue("Expected PERMISSION_DENIED code in rejection message, got: $ruleRejectedMsg", ruleRejectedMsg.contains("PERMISSION_DENIED"))
+    }
+
+    @Test
     fun pointsBalanceAndPointsResolveIdenticallyAcrossLicenseManagerAndAppSettings() {
         AppSettings.init(context)
         LicenseManager.resetStateForTesting(context)
